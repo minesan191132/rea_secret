@@ -190,6 +190,8 @@ trong repo này.
 
 ## Giới hạn
 
+Checklist việc còn lại (kèm tiêu chí xong việc): `docs/ROADMAP.md`.
+
 - Không set identity (`setidentity`/`getrawmetatable`/`hookfunction`/`getsenv`):
   cần offset `ScriptContext`, khác mỗi version.
 - Script chạy dưới quyền thread game — sai script thì crash game, test acc phụ.
