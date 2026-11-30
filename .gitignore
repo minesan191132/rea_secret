@@ -1,0 +1,7 @@
+# build output — source only
+obj/
+build/*.dll
+build/*.exe
+*.o
+*.pdb
+*.ilk

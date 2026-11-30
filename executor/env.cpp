@@ -1,0 +1,192 @@
+#include "env.h"
+
+#include <atomic>
+#include <cstdio>
+#include <mutex>
+#include <string>
+
+#include "luau.h"
+
+namespace env {
+namespace {
+
+std::string g_lastError;
+std::mutex g_errMutex;
+std::atomic<bool> g_captures{false};
+
+void SetError(const std::string& e) {
+    std::lock_guard<std::mutex> lock(g_errMutex);
+    g_lastError = e;
+}
+
+const char* TypeNameOf(lua_State* L, int idx) {
+    if (luau.lua_typename && luau.lua_type) {
+        if (const char* n = luau.lua_typename(L, luau.lua_type(L, idx))) return n;
+    }
+    if (!luau.lua_type) return "value";
+    switch (luau.lua_type(L, idx)) {
+        case LUA_TNIL: return "nil";
+        case LUA_TBOOLEAN: return "boolean";
+        case LUA_TNUMBER: return "number";
+        case LUA_TSTRING: return "string";
+        case LUA_TTABLE: return "table";
+        case LUA_TFUNCTION: return "function";
+        case LUA_TUSERDATA: return "userdata";
+        case LUA_TTHREAD: return "thread";
+        default: return "value";
+    }
+}
+
+// Joins the string arguments on the stack with tabs, like Roblox's print.
+std::string ConcatArgs(lua_State* L) {
+    if (!luau.lua_gettop) return "<print needs lua_gettop>";
+    const int n = luau.lua_gettop(L);
+    std::string out;
+    for (int i = 1; i <= n; ++i) {
+        const int t = luau.lua_type ? luau.lua_type(L, i) : LUA_TSTRING;
+        if (i > 1) out += '\t';
+
+        if (t == LUA_TSTRING || t == LUA_TNUMBER) {
+            size_t len = 0;
+            const char* s = luau.lua_tolstring ? luau.lua_tolstring(L, i, &len) : nullptr;
+            if (s) {
+                out.append(s, len);
+                continue;
+            }
+        } else if (t == LUA_TBOOLEAN) {
+            out += luau.lua_toboolean && luau.lua_toboolean(L, i) ? "true" : "false";
+            continue;
+        } else if (t == LUA_TNIL) {
+            out += "nil";
+            continue;
+        }
+        out += std::string("<") + TypeNameOf(L, i) + ">";
+    }
+    return out;
+}
+
+int zaka_print(lua_State* L) {
+    const std::string s = ConcatArgs(L);
+    printf("%s\n", s.c_str());
+    fflush(stdout);
+    return 0;
+}
+
+int zaka_warn(lua_State* L) {
+    const std::string s = ConcatArgs(L);
+    printf("[warn] %s\n", s.c_str());
+    fflush(stdout);
+    return 0;
+}
+
+// getgenv() -> shared table scripts use to talk to each other.
+int zaka_getgenv(lua_State* L) {
+    luau.lua_getglobal(L, "__zaka_genv");
+    if (luau.lua_type(L, -1) != LUA_TTABLE) {
+        luau.lua_settop(L, -2);  // drop the nil
+        luau.lua_createtable(L, 0, 0);
+        luau.lua_pushvalue(L, -1);
+        luau.lua_setglobal(L, "__zaka_genv");
+    }
+    return 1;
+}
+
+void SetGlobal(lua_State* L, const char* name, lua_CFunction fn) {
+    luau.lua_pushcclosurek(L, fn, name, 0, nullptr);
+    luau.lua_setglobal(L, name);
+}
+
+// Fallback path: no lua_getglobal / lua_pushvalue available, so the source is
+// compiled as one chunk that hands the body to task.spawn itself. Costs one
+// line offset in error messages but keeps yield semantics intact.
+std::string WrapForSpawn(const std::string& src) {
+    std::string out;
+    out.reserve(src.size() + 48);
+    out += "task.spawn(function()\n";
+    out += src;
+    out += "\nend)\n";
+    return out;
+}
+
+std::string PopError(lua_State* L, const char* stage) {
+    std::string msg;
+    if (luau.lua_tolstring) {
+        size_t len = 0;
+        if (const char* s = luau.lua_tolstring(L, -1, &len)) msg.assign(s, len);
+    }
+    if (msg.empty()) msg = "unknown error";
+    return std::string("[") + stage + "] " + msg;
+}
+
+}  // namespace
+
+static void InstallImpl(lua_State* L) {
+    SetGlobal(L, "print", zaka_print);
+    SetGlobal(L, "warn", zaka_warn);
+    SetGlobal(L, "getgenv", zaka_getgenv);
+    g_captures.store(true);
+}
+
+bool Install(lua_State* L) {
+    if (!L || !luau.EnvReady()) return false;
+    InstallImpl(L);
+    return true;
+}
+
+bool Execute(lua_State* L, const std::string& src, const std::string& chunkname) {
+    if (!L) {
+        SetError("[zaka] no live lua_State yet");
+        return false;
+    }
+    if (!luau.CoreReady()) {
+        SetError("[zaka] luau_load / lua_pcall are not resolved for this build");
+        return false;
+    }
+
+    const bool spawnPath = luau.SpawnReady();
+    const std::string code = spawnPath ? src : WrapForSpawn(src);
+    const int base = luau.lua_gettop ? luau.lua_gettop(L) : 0;
+
+    if (luau.luau_load(L, chunkname.c_str(), code.data(), code.size(), 0) != 0) {
+        SetError(PopError(L, "compile") + " (" + chunkname + ")");
+        if (luau.lua_settop) luau.lua_settop(L, base);
+        return false;
+    }
+
+    int rc = LUA_OK;
+    bool spawned = false;
+
+    if (spawnPath) {
+        luau.lua_getglobal(L, "task");
+        if (luau.lua_type(L, -1) == LUA_TTABLE) {
+            luau.lua_getfield(L, -1, "spawn");
+            luau.lua_pushvalue(L, base + 1);  // compiled chunk
+            rc = luau.lua_pcall(L, 1, 0, 0);  // spawn(chunk)
+            spawned = true;
+        } else {
+            // No task library in this state: run the chunk directly.
+            luau.lua_settop(L, base + 1);
+            rc = luau.lua_pcall(L, 0, 0, 0);
+        }
+    } else {
+        rc = luau.lua_pcall(L, 0, 0, 0);
+    }
+
+    if (rc != LUA_OK) {
+        SetError(PopError(L, spawned ? "spawn" : "run") + " (" + chunkname + ")");
+        if (luau.lua_settop) luau.lua_settop(L, base);
+        return false;
+    }
+
+    if (luau.lua_settop) luau.lua_settop(L, base);
+    return true;
+}
+
+std::string LastError() {
+    std::lock_guard<std::mutex> lock(g_errMutex);
+    return g_lastError;
+}
+
+bool CapturesOutput() { return g_captures.load(); }
+
+}  // namespace env

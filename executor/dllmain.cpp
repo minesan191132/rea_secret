@@ -1,0 +1,493 @@
+// dllmain.cpp - Zaka Executor core.
+//
+// Flow:
+//   1. attach -> AllocConsole, one worker thread does everything else
+//   2. find the Roblox module, load sigs.ini, resolve the Luau API
+//   3. inline-hook luau_load -> first call gives us a live lua_State*
+//   4. inline-hook TaskScheduler::step -> every frame we drain the script queue
+//      on the real game thread (never touch Luau from the console thread)
+#include <windows.h>
+
+#include <algorithm>
+#include <atomic>
+#include <cstdarg>
+#include <cstdio>
+#include <cstring>
+#include <deque>
+#include <iostream>
+#include <mutex>
+#include <string>
+#include <vector>
+
+#include "MinHook.h"
+#include "env.h"
+#include "luau.h"
+#include "rbx.h"
+#include "sigs.h"
+
+namespace {
+
+struct Job {
+    std::string chunkname;
+    std::string source;
+};
+
+std::mutex              g_queueMutex;
+std::deque<Job>         g_queue;
+std::mutex              g_attachMutex;
+std::atomic<lua_State*> g_state{nullptr};
+std::atomic<bool>       g_envInstalled{false};
+std::atomic<bool>       g_autoRan{false};
+std::atomic<bool>       g_draining{false};
+std::atomic<bool>       g_resolved{false};
+
+bool g_hookLoad = false;
+bool g_hookStep = false;
+bool g_mhInit = false;
+bool g_retryRunning = false;
+
+using LuauLoadFn = int (*)(lua_State*, const char*, const char*, size_t, int);
+using StepFn     = void (*)(void*, const void*, double, double);
+
+LuauLoadFn g_origLoad = nullptr;
+StepFn     g_origStep = nullptr;
+
+void Log(const char* fmt, ...) {
+    va_list ap;
+    va_start(ap, fmt);
+    vprintf(fmt, ap);
+    va_end(ap);
+    printf("\n");
+    fflush(stdout);
+}
+
+// ------------------------------------------------------------- filesystem ---
+
+std::string DllDir() { return sigs::SelfDir(); }
+
+std::string LocalDir() {
+    char buf[MAX_PATH * 2]{};
+    DWORD n = GetEnvironmentVariableA("LOCALAPPDATA", buf, sizeof(buf));
+    if (!n || n >= sizeof(buf)) return {};
+    return std::string(buf) + "\\Zaka";
+}
+
+std::string ScriptsDir() {
+    const std::string dll = DllDir();
+    return dll.empty() ? std::string("scripts") : dll + "\\scripts";
+}
+
+bool ReadWholeFile(const std::string& path, std::string& out) {
+    FILE* f = fopen(path.c_str(), "rb");
+    if (!f) return false;
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (sz > 0) {
+        out.resize(static_cast<size_t>(sz));
+        size_t got = fread(&out[0], 1, static_cast<size_t>(sz), f);
+        out.resize(got);
+    }
+    fclose(f);
+    return true;
+}
+
+std::string BaseName(const std::string& p) {
+    const size_t s = p.find_last_of("\\/");
+    return s == std::string::npos ? p : p.substr(s + 1);
+}
+
+// Resolves a user supplied path: as given, then relative to scripts\, then
+// relative to the DLL folder.
+std::string ResolvePath(const std::string& in) {
+    if (in.empty()) return {};
+    if (GetFileAttributesA(in.c_str()) != INVALID_FILE_ATTRIBUTES) return in;
+
+    const std::string candidates[] = {
+        ScriptsDir() + "\\" + in,
+        ScriptsDir() + "\\" + BaseName(in),
+        DllDir() + "\\" + in,
+        DllDir() + "\\" + BaseName(in),
+    };
+    for (const std::string& c : candidates) {
+        if (!c.empty() && GetFileAttributesA(c.c_str()) != INVALID_FILE_ATTRIBUTES) return c;
+    }
+    return in;
+}
+
+std::vector<std::string> ListLua(const std::string& dir) {
+    std::vector<std::string> out;
+    WIN32_FIND_DATAA fd{};
+    HANDLE h = FindFirstFileA((dir + "\\*.lua").c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return out;
+    do {
+        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+        out.push_back(dir + "\\" + fd.cFileName);
+    } while (FindNextFileA(h, &fd));
+    FindClose(h);
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+// ------------------------------------------------------------------ queue ---
+
+void PushJob(const std::string& chunk, const std::string& src) {
+    std::lock_guard<std::mutex> lock(g_queueMutex);
+    g_queue.push_back({chunk, src});
+}
+
+size_t QueueSize() {
+    std::lock_guard<std::mutex> lock(g_queueMutex);
+    return g_queue.size();
+}
+
+void ClearQueue() {
+    std::lock_guard<std::mutex> lock(g_queueMutex);
+    g_queue.clear();
+}
+
+void DrainQueue(lua_State* L) {
+    std::deque<Job> jobs;
+    {
+        std::lock_guard<std::mutex> lock(g_queueMutex);
+        jobs.swap(g_queue);
+    }
+    for (const Job& job : jobs) {
+        if (env::Execute(L, job.source, job.chunkname)) {
+            Log("[zaka] ran %s", job.chunkname.c_str());
+        } else {
+            Log("%s", env::LastError().c_str());
+        }
+    }
+}
+
+// scripts\autoexec\*.lua plus %LOCALAPPDATA%\Zaka\autoexec\*.lua, once per
+// attach.
+void QueueAutoExec() {
+    if (g_autoRan.exchange(true)) return;
+
+    std::vector<std::string> files = ListLua(ScriptsDir() + "\\autoexec");
+    for (const std::string& extra : ListLua(LocalDir() + "\\autoexec")) {
+        files.push_back(extra);
+    }
+    if (files.empty()) return;
+
+    for (const std::string& file : files) {
+        std::string src;
+        if (!ReadWholeFile(file, src)) continue;
+        PushJob("@" + file, src);
+        Log("[zaka] autoexec queued %s", BaseName(file).c_str());
+    }
+}
+
+// ----------------------------------------------------------------- hooks ----
+
+int HookLuauLoad(lua_State* L, const char* chunkname, const char* data,
+                 size_t size, int envIndex) {
+    if (L && !g_state.load(std::memory_order_acquire)) {
+        std::lock_guard<std::mutex> lock(g_attachMutex);
+        if (!g_state.load(std::memory_order_relaxed)) {
+            const bool installed = env::Install(L);
+            g_envInstalled.store(installed);
+            g_state.store(L, std::memory_order_release);
+            Log("[zaka] attached to game state (chunk: %s)", chunkname ? chunkname : "?");
+            if (installed) {
+                Log("[zaka] print / warn / getgenv installed");
+            } else {
+                Log("[zaka] running in fallback mode: script output stays in the Roblox log");
+            }
+            QueueAutoExec();
+        }
+    }
+    return g_origLoad(L, chunkname, data, size, envIndex);
+}
+
+void HookStep(void* scheduler, const void* tag, double dt, double now) {
+    g_origStep(scheduler, tag, dt, now);
+    lua_State* L = g_state.load(std::memory_order_acquire);
+    if (!L) return;
+    if (g_draining.exchange(true, std::memory_order_acq_rel)) return;
+    if (QueueSize() != 0) DrainQueue(L);
+    g_draining.store(false, std::memory_order_release);
+}
+
+// ---------------------------------------------------------------- attach ----
+
+// Idempotent: resolves signatures (once) and installs the two hooks (once).
+bool TryAttach(bool quiet) {
+    std::lock_guard<std::mutex> lock(g_attachMutex);
+
+    if (!g_mhInit) {
+        MH_STATUS st = MH_Initialize();
+        if (st != MH_OK && st != MH_ERROR_ALREADY_INITIALIZED) {
+            if (!quiet) Log("  hook engine init failed (%d)", static_cast<int>(st));
+            return false;
+        }
+        g_mhInit = true;
+    }
+
+    rbx::ModuleInfo mod;
+    if (!rbx::FindModule(mod)) {
+        if (!quiet) Log("  Roblox module not found in this process (yet)");
+        return false;
+    }
+
+    if (!g_resolved.load()) {
+        if (rbx::Resolve(mod, !quiet)) {
+            g_resolved.store(true);
+        } else {
+            if (!quiet) {
+                Log("  signatures for this build are incomplete (see docs/FINDING_SIGS.md)");
+                Log("  drop a sigs.ini next to executor.dll or run: sigs reload");
+            }
+            return false;
+        }
+    }
+
+    bool ok = g_hookLoad;
+    if (!g_hookLoad && rbx::g_luauLoad) {
+        if (MH_CreateHook(reinterpret_cast<LPVOID>(rbx::g_luauLoad),
+                          reinterpret_cast<LPVOID>(&HookLuauLoad),
+                          reinterpret_cast<LPVOID*>(&g_origLoad)) == MH_OK &&
+            MH_EnableHook(reinterpret_cast<LPVOID>(rbx::g_luauLoad)) == MH_OK) {
+            g_hookLoad = true;
+            ok = true;
+            if (!quiet) Log("  luau_load hook installed @ %p",
+                            reinterpret_cast<void*>(rbx::g_luauLoad));
+        } else if (!quiet) {
+            Log("  [!] luau_load hook failed - state will never be captured");
+        }
+    }
+    if (!g_hookStep && rbx::g_taskStep) {
+        if (MH_CreateHook(reinterpret_cast<LPVOID>(rbx::g_taskStep),
+                          reinterpret_cast<LPVOID>(&HookStep),
+                          reinterpret_cast<LPVOID*>(&g_origStep)) == MH_OK &&
+            MH_EnableHook(reinterpret_cast<LPVOID>(rbx::g_taskStep)) == MH_OK) {
+            g_hookStep = true;
+            if (!quiet) Log("  task-step hook installed @ %p",
+                            reinterpret_cast<void*>(rbx::g_taskStep));
+        } else if (!quiet) {
+            Log("  [!] task-step hook failed: queued scripts will not run");
+        }
+    } else if (!g_hookStep && !quiet) {
+        Log("  [!] task-step signature missing: queued scripts will not run");
+    }
+    return ok;
+}
+
+DWORD WINAPI RetryThread(LPVOID) {
+    for (;;) {
+        Sleep(3000);
+        if (g_state.load()) return 0;
+        TryAttach(true);
+    }
+}
+
+// --------------------------------------------------------------- console ----
+
+void PrintHelp() {
+    printf(
+        "\n  commands:\n"
+        "    exec <file.lua>    run a script file (also: just type the path)\n"
+        "    lua <code>         run one line of Luau\n"
+        "    state              hook / state / queue status\n"
+        "    sigs               resolved signature table\n"
+        "    sigs reload        re-read sigs.ini and re-scan\n"
+        "    sigs path          files that were loaded\n"
+        "    scripts            list scripts\\*.lua\n"
+        "    autoexec           queue scripts\\autoexec\\*.lua now\n"
+        "    queue / cancel     show or drop the pending queue\n"
+        "    clear              clear the screen\n"
+        "    help               this list\n\n");
+}
+
+std::string Trim(const std::string& s) {
+    size_t a = s.find_first_not_of(" \t\r\n");
+    if (a == std::string::npos) return {};
+    size_t b = s.find_last_not_of(" \t\r\n");
+    return s.substr(a, b - a + 1);
+}
+
+void CmdState() {
+    printf("  state      : %s\n", g_state.load() ? "attached" : "waiting for luau_load");
+    printf("  output     : %s\n",
+           env::CapturesOutput() ? "console (print/warn replaced)"
+                                 : "game log (fallback mode)");
+    printf("  hooks      : luau_load %s, task_step %s\n", g_hookLoad ? "on" : "off",
+           g_hookStep ? "on" : "off");
+    printf("  api        : %d resolved, %d missing\n", luau.ResolvedCount(),
+           luau.MissingCount());
+    printf("  queued     : %d\n", static_cast<int>(QueueSize()));
+    printf("  sigs       : %d entries", static_cast<int>(sigs::Count()));
+    if (!sigs::Build().empty()) printf("  build %s", sigs::Build().c_str());
+    printf("\n");
+}
+
+void CmdSigsReload() {
+    std::lock_guard<std::mutex> lock(g_attachMutex);
+    sigs::Clear();
+    std::string report;
+    sigs::LoadAuto(&report);
+    if (!report.empty()) printf("%s\n", report.c_str());
+
+    rbx::ModuleInfo mod;
+    if (!rbx::FindModule(mod)) {
+        printf("  cannot rescan: Roblox module not found\n");
+        return;
+    }
+    g_resolved.store(rbx::Resolve(mod, true));
+    if (g_hookLoad && !g_hookStep && rbx::g_taskStep) {
+        // A task_step pattern may have appeared with the new file.
+        if (MH_CreateHook(reinterpret_cast<LPVOID>(rbx::g_taskStep),
+                          reinterpret_cast<LPVOID>(&HookStep),
+                          reinterpret_cast<LPVOID*>(&g_origStep)) == MH_OK &&
+            MH_EnableHook(reinterpret_cast<LPVOID>(rbx::g_taskStep)) == MH_OK) {
+            g_hookStep = true;
+            printf("  task-step hook installed\n");
+        }
+    }
+    if (g_state.load() && !env::CapturesOutput()) {
+        if (env::Install(g_state.load())) printf("  print / warn / getgenv installed\n");
+    }
+}
+
+void CmdExec(const std::string& rawPath) {
+    const std::string path = ResolvePath(rawPath);
+    std::string src;
+    if (!ReadWholeFile(path, src)) {
+        printf("  cannot open %s\n", rawPath.c_str());
+        return;
+    }
+    PushJob(path, src);
+    printf("  queued %s (%d bytes)\n", path.c_str(), static_cast<int>(src.size()));
+    if (!g_state.load()) printf("  waiting for a game state before it can run\n");
+}
+
+void ConsoleLoop() {
+    std::string line;
+    for (;;) {
+        printf("zaka> ");
+        fflush(stdout);
+        if (!std::getline(std::cin, line)) break;
+        line = Trim(line);
+        if (line.empty()) continue;
+
+        if (line == "help" || line == "?") {
+            PrintHelp();
+        } else if (line == "clear") {
+            system("cls");
+        } else if (line == "state" || line == "status") {
+            CmdState();
+        } else if (line == "sigs") {
+            printf("%s", rbx::SignatureReport().c_str());
+        } else if (line == "sigs reload") {
+            CmdSigsReload();
+        } else if (line == "sigs path") {
+            if (sigs::Sources().empty()) {
+                printf("  no sigs file loaded (compiled-in defaults only)\n");
+            }
+            for (const std::string& s : sigs::Sources()) printf("  %s\n", s.c_str());
+        } else if (line == "scripts") {
+            const std::string dir = ScriptsDir();
+            const std::vector<std::string> files = ListLua(dir);
+            printf("  %s  (%d file%s)\n", dir.c_str(), static_cast<int>(files.size()),
+                   files.size() == 1 ? "" : "s");
+            for (const std::string& f : files) printf("    %s\n", BaseName(f).c_str());
+        } else if (line == "autoexec") {
+            g_autoRan.store(false);
+            QueueAutoExec();
+            printf("  autoexec queued (%d)\n", static_cast<int>(QueueSize()));
+        } else if (line == "queue") {
+            printf("  %d pending\n", static_cast<int>(QueueSize()));
+        } else if (line == "cancel") {
+            ClearQueue();
+            printf("  queue cleared\n");
+        } else if (line.rfind("exec ", 0) == 0) {
+            CmdExec(Trim(line.substr(5)));
+        } else if (line.rfind("lua ", 0) == 0) {
+            PushJob("=console", line.substr(4));
+            printf("  queued\n");
+        } else if (GetFileAttributesA(line.c_str()) != INVALID_FILE_ATTRIBUTES) {
+            CmdExec(line);
+        } else {
+            printf("  unknown command, try 'help'\n");
+        }
+        fflush(stdout);
+    }
+}
+
+// ----------------------------------------------------------------- main ----
+
+// Uses the console the injector already gave us, allocates one when the host
+// process has none, and leaves redirected stdio alone so the DLL can be run
+// from a test harness / CI without spawning a window.
+void SetupConsole() {
+    HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+    bool usable = false;
+    if (out && out != INVALID_HANDLE_VALUE) {
+        const DWORD type = GetFileType(out);
+        DWORD mode = 0;
+        usable = type == FILE_TYPE_PIPE || type == FILE_TYPE_DISK ||
+                 (type == FILE_TYPE_CHAR && GetConsoleMode(out, &mode));
+    }
+
+    if (usable) {
+        SetConsoleTitleA("Zaka Executor  |  type help");
+        return;
+    }
+
+    AllocConsole();
+    SetConsoleTitleA("Zaka Executor  |  type help");
+    FILE* dummy = nullptr;
+    freopen_s(&dummy, "CONOUT$", "w", stdout);
+    freopen_s(&dummy, "CONOUT$", "w", stderr);
+    freopen_s(&dummy, "CONIN$", "r", stdin);
+}
+
+void Worker() {
+    SetupConsole();
+
+    printf(
+        "\n"
+        "  Zaka Executor 1.1\n"
+        "  ------------------------------------------\n");
+
+    rbx::ModuleInfo mod;
+    printf("  looking for the game module ...\n");
+    for (int i = 0; i < 20 && !rbx::FindModule(mod); ++i) Sleep(500);
+
+    if (mod.base) {
+        printf("  module : %s  base %p  size 0x%zX\n", mod.name.c_str(),
+               reinterpret_cast<void*>(mod.base), mod.size);
+    }
+
+    const bool attached = TryAttach(false);
+    if (!attached && !g_retryRunning) {
+        g_retryRunning = true;
+        HANDLE th = CreateThread(nullptr, 0, RetryThread, nullptr, 0, nullptr);
+        if (th) CloseHandle(th);
+        printf("  will keep retrying every 3s until the game state is found\n");
+    }
+    PrintHelp();
+
+    ConsoleLoop();
+    // No input stream (headless test harness / injected into a process whose
+    // stdin is a pipe): the hooks stay enabled and the queue keeps draining,
+    // we just stop reading commands. Never unhook while the game is running.
+    Log("  input closed - running headless");
+}
+
+}  // namespace
+
+BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID) {
+    if (reason == DLL_PROCESS_ATTACH) {
+        DisableThreadLibraryCalls(module);
+        sigs::SetSelfModule(module);
+        HANDLE th = CreateThread(nullptr, 0, [](LPVOID) -> DWORD {
+            Worker();
+            return 0;
+        }, nullptr, 0, nullptr);
+        if (th) CloseHandle(th);
+    }
+    return TRUE;
+}
