@@ -12,7 +12,9 @@ namespace mm {
 struct Result {
     uintptr_t base = 0;   // remote image base
     bool ok = false;
+    bool headerErased = false;  // MZ / PE signature confirmed gone after init
     std::string error;
+    std::string note;     // non-fatal observations (e.g. a dependency fallback)
 };
 
 // Maps `path`, resolves its imports / relocations / TLS, calls DllMain via a

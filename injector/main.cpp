@@ -152,6 +152,21 @@ uintptr_t RemoteLoadLibraryW(DWORD pid) {
 }
 
 // Waits for `moduleName` to show up in the target and returns its base.
+bool ModulePresent(DWORD pid, const std::wstring& moduleName) {
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid);
+    if (snap == INVALID_HANDLE_VALUE) return false;
+    MODULEENTRY32W me{};
+    me.dwSize = sizeof(me);
+    bool found = false;
+    if (Module32FirstW(snap, &me)) {
+        do {
+            if (_wcsicmp(me.szModule, moduleName.c_str()) == 0) { found = true; break; }
+        } while (Module32NextW(snap, &me));
+    }
+    CloseHandle(snap);
+    return found;
+}
+
 uintptr_t WaitForModule(DWORD pid, const std::wstring& moduleName, int seconds) {
     for (int i = 0; i < seconds * 10; ++i) {
         HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid);
@@ -568,6 +583,8 @@ int wmain(int argc, wchar_t** argv) {
         WriteBootstrap(dllPath);
     }
 
+    const std::wstring moduleName = BaseName(dllPath);
+
     // Stealthiest path first: no LDR entry, no load-image callbacks, PE header
     // erased after init. Falls through to the LoadLibrary based methods when
     // the image cannot be mapped (e.g. unusual TLS / dependency layout).
@@ -576,11 +593,29 @@ int wmain(int argc, wchar_t** argv) {
         mm::Result mapped = mm::Map(proc, dllPath);
         if (mapped.ok) {
             printf("[+] mapped at %p (no loader entry)\n", reinterpret_cast<void*>(mapped.base));
+            if (!mapped.note.empty()) printf("  [!] %s\n", mapped.note.c_str());
+            if (ModulePresent(pid, moduleName)) {
+                printf("  [!] module name is visible in the target loader list\n");
+            } else {
+                printf("  [+] not in the loader list (GetModuleFileName returns 0)\n");
+            }
+            printf(mapped.headerErased
+                       ? "  [+] MZ / PE signatures cleared at %p (header page read-only)\n"
+                       : "  [!] MZ / PE signatures still readable at %p\n",
+                   reinterpret_cast<void*>(mapped.base));
             CloseHandle(proc);
             printf("[+] done - check the log channel\n");
             return 0;
         }
         printf("  [!] manual map failed: %s\n", mapped.error.c_str());
+        if (!mapped.note.empty()) printf("  [!] %s\n", mapped.note.c_str());
+        if (method == L"manualmap") {
+            // An explicit --method must not silently fall back to another
+            // technique: the user asked for a specific visibility profile.
+            printf("[!] --method manualmap was requested, not retrying with LoadLibrary\n");
+            CloseHandle(proc);
+            return 8;
+        }
     }
 
     const SIZE_T bytes = (dllPath.size() + 1) * sizeof(wchar_t);
@@ -604,7 +639,6 @@ int wmain(int argc, wchar_t** argv) {
         CloseHandle(proc);
         return 6;
     }
-    const std::wstring moduleName = BaseName(dllPath);
 
     auto tryMethod = [&](const std::wstring& name) -> uintptr_t {
         printf("  [*] method %s\n", std::string(name.begin(), name.end()).c_str());

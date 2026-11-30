@@ -7,9 +7,11 @@
 #include "manualmap.h"
 
 #include <windows.h>
+#include <tlhelp32.h>
 
 #include <cstdio>
 #include <cstring>
+#include <string>
 #include <vector>
 
 namespace mm {
@@ -89,10 +91,59 @@ void EmitCall(std::vector<unsigned char>& c, uintptr_t fn, uintptr_t a1, uintptr
     c.push_back(0xFF); c.push_back(0xD0);     // call rax
 }
 
+// ------------------------------------------------------ remote resolution ---
+
+// Base of `name` inside the target process, 0 when it is not loaded there.
+bool ModuleBaseInTarget(DWORD pid, const wchar_t* name, uintptr_t& base) {
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPMODULE | TH32CS_SNAPMODULE32, pid);
+    if (snap == INVALID_HANDLE_VALUE) return false;
+    MODULEENTRY32W me{};
+    me.dwSize = sizeof(me);
+    bool found = false;
+    if (Module32FirstW(snap, &me)) {
+        do {
+            if (_wcsicmp(me.szModule, name) == 0) {
+                base = reinterpret_cast<uintptr_t>(me.modBaseAddr);
+                found = true;
+                break;
+            }
+        } while (Module32NextW(snap, &me));
+    }
+    CloseHandle(snap);
+    return found;
+}
+
+// Maps an address of the injector onto the same RVA inside the target.
+// The module that *owns* the address is resolved first, so forwarded exports
+// (GetProcAddress returns the final target) and API-set contracts
+// (api-ms-win-crt-*.dll forwards to ucrtbase) both rebase correctly. Returns
+// 0 when the owning module is not loaded in the target.
+uintptr_t RemoteAddressOf(DWORD pid, uintptr_t local) {
+    if (!local) return 0;
+    HMODULE owner = nullptr;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS |
+                                GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+                            reinterpret_cast<LPCWSTR>(local), &owner) ||
+        !owner) {
+        return 0;
+    }
+    wchar_t path[MAX_PATH]{};
+    if (!GetModuleFileNameW(owner, path, MAX_PATH)) return 0;
+    std::wstring name(path);
+    const size_t slash = name.find_last_of(L"\\/");
+    if (slash != std::wstring::npos) name = name.substr(slash + 1);
+    uintptr_t remoteOwner = 0;
+    if (!ModuleBaseInTarget(pid, name.c_str(), remoteOwner)) return 0;
+    return remoteOwner + (local - reinterpret_cast<uintptr_t>(owner));
+}
+
 }  // namespace
 
 Result Map(HANDLE process, const std::wstring& path) {
     Result result;
+
+    const DWORD pid = GetProcessId(process);
+    if (!pid) { result.error = "cannot query the target process"; return result; }
 
     HANDLE file = CreateFileW(path.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
                               OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -219,7 +270,23 @@ Result Map(HANDLE process, const std::wstring& path) {
                                            image, static_cast<DWORD>(thunk.u1.AddressOfData)));
                     fn = GetProcAddress(lib, byName->Name);
                 }
+
+                // The IAT has to hold an address valid *inside the target*:
+                // ASLR rebases DLLs per process, so the injector's own address
+                // only works while both processes happen to agree (system DLLs
+                // do, per boot). RemoteAddressOf rebases through the module
+                // that owns the resolved function, which also covers API-set
+                // forwarders such as api-ms-win-crt-*.dll.
                 uintptr_t address = reinterpret_cast<uintptr_t>(fn);
+                if (address) {
+                    const uintptr_t remoteFn = RemoteAddressOf(pid, address);
+                    if (remoteFn) {
+                        address = remoteFn;
+                    } else if (result.note.empty()) {
+                        result.note =
+                            std::string("dependency not loaded in the target: ") + dllName;
+                    }
+                }
                 const uintptr_t slot = remote + iat;
                 WriteRemote(process, slot, &address, sizeof(address));
                 lookup += sizeof(IMAGE_THUNK_DATA64);
@@ -228,45 +295,89 @@ Result Map(HANDLE process, const std::wstring& path) {
         }
     }
 
-    // TLS callbacks: their addresses are VAs linked at the preferred base.
+    // TLS callbacks. AddressOfCallBacks is a VA linked at the preferred base,
+    // so the array lives at `preferred + delta` inside the target: reading it
+    // from the preferred base (unmapped after a rebase) silently yields none.
+    // Reading the array out of the local file image and relocating by hand is
+    // equivalent and survives a failed remote read; the delta is applied once.
     std::vector<uintptr_t> tlsCallbacks;
     const auto& tlsDir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_TLS];
     if (tlsDir.VirtualAddress && tlsDir.Size) {
         IMAGE_TLS_DIRECTORY64 tls{};
-        const uintptr_t tlsVa = RvaToOffset(image, tlsDir.VirtualAddress);
-        if (tlsVa) {
-            std::memcpy(&tls, image.data() + tlsVa, sizeof(tls));
-            if (tls.AddressOfCallBacks) {
-                LPVOID remoteCallbacks = VirtualAllocEx(process, nullptr, 4096,
-                                                        MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-                if (remoteCallbacks) {
-                    uintptr_t table[512]{};
-                    size_t count = 0;
-                    for (;;) {
+        const size_t tlsOff = RvaToOffset(image, tlsDir.VirtualAddress);
+        if (tlsOff && tlsOff + sizeof(tls) <= image.size()) {
+            std::memcpy(&tls, image.data() + tlsOff, sizeof(tls));
+            const uintptr_t cbVa = static_cast<uintptr_t>(tls.AddressOfCallBacks);
+            if (cbVa >= preferred && cbVa - preferred < imageSize) {
+                const size_t arrOff = RvaToOffset(image, static_cast<DWORD>(cbVa - preferred));
+                if (arrOff) {
+                    for (size_t i = 0; i < 512; ++i) {
                         uintptr_t cb = 0;
-                        if (!ReadRemote(process, static_cast<uintptr_t>(tls.AddressOfCallBacks) +
-                                                     count * sizeof(cb), cb) || !cb) break;
-                        cb += static_cast<uintptr_t>(delta);
-                        table[count++] = cb;
-                        if (count == 512) break;
+                        if (arrOff + (i + 1) * sizeof(cb) > image.size()) break;
+                        std::memcpy(&cb, image.data() + arrOff + i * sizeof(cb), sizeof(cb));
+                        if (!cb) break;
+                        tlsCallbacks.push_back(static_cast<uintptr_t>(
+                            static_cast<intptr_t>(cb) + delta));
                     }
-                    WriteRemote(process, reinterpret_cast<uintptr_t>(remoteCallbacks), table,
-                                count * sizeof(uintptr_t));
-                    for (size_t i = 0; i < count; ++i) tlsCallbacks.push_back(table[i]);
                 }
             }
         }
     }
 
-    // Remote stub: TLS callbacks, DllMain(base, DLL_PROCESS_ATTACH, 0), ExitThread(0).
+    // Section protections must be in place *before* the init thread runs:
+    // until here the image is one big RW region, and executing the entry point
+    // out of a non-executable .text faults with STATUS_ACCESS_VIOLATION on the
+    // first instruction - that is the old "init thread exit=0xc0000005".
+    sec = IMAGE_FIRST_SECTION(nt);
+    for (int i = 0; i < nt->FileHeader.NumberOfSections; ++i, ++sec) {
+        const DWORD span = sec->Misc.VirtualSize ? sec->Misc.VirtualSize : sec->SizeOfRawData;
+        if (!span) continue;
+        DWORD oldProt = 0;
+        VirtualProtectEx(process, reinterpret_cast<LPVOID>(remote + sec->VirtualAddress),
+                         span, SectionProtection(*sec), &oldProt);
+    }
+
+    // Address of a kernel32 export *inside the target* (GetProcAddress may
+    // return a forwarded address, so the module that owns the result is
+    // resolved first and only then rebased).
+    auto remoteExport = [&](const char* name) -> uintptr_t {
+        HMODULE k32 = GetModuleHandleW(L"kernel32.dll");
+        if (!k32) return 0;
+        FARPROC p = GetProcAddress(k32, name);
+        if (!p) return 0;
+        return RemoteAddressOf(pid, reinterpret_cast<uintptr_t>(p));
+    };
+
+    // Remote stub:
+    //   RtlAddFunctionTable(pdata, count, base)    unwind info without an LDR entry
+    //   TLS callbacks                               (static/dynamic TLS, dll init)
+    //   DllMain(base, DLL_PROCESS_ATTACH, 0)
+    //   ExitThread(0)
     std::vector<unsigned char> code;
     code.push_back(0x48); code.push_back(0x83); code.push_back(0xE4); code.push_back(0xF0);
     code.push_back(0x48); code.push_back(0x83); code.push_back(0xEC); code.push_back(0x20);
+
+    const auto& excDir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION];
+    if (excDir.VirtualAddress && excDir.Size) {
+        const uintptr_t addFn = remoteExport("RtlAddFunctionTable");
+        if (addFn) {
+            EmitCall(code, addFn, remote + excDir.VirtualAddress,
+                     excDir.Size / sizeof(IMAGE_RUNTIME_FUNCTION_ENTRY), remote);
+        } else {
+            result.note = "RtlAddFunctionTable unavailable: unwind info not registered";
+        }
+    }
+
     for (uintptr_t cb : tlsCallbacks) EmitCall(code, cb, remote, DLL_PROCESS_ATTACH, 0);
     EmitCall(code, remote + entryRva, remote, DLL_PROCESS_ATTACH, 0);
+
+    const uintptr_t exitThread = remoteExport("ExitThread");
+    if (!exitThread) {
+        result.error = "cannot resolve ExitThread inside the target";
+        return result;
+    }
     code.push_back(0x48); code.push_back(0x31); code.push_back(0xC9);  // xor rcx, rcx
-    EmitMov(code, 0xB8, reinterpret_cast<uintptr_t>(
-                            GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "ExitThread")));
+    EmitMov(code, 0xB8, exitThread);
     code.push_back(0xFF); code.push_back(0xD0);
 
     LPVOID stub = VirtualAllocEx(process, nullptr, code.size(), MEM_COMMIT | MEM_RESERVE,
@@ -289,22 +400,53 @@ Result Map(HANDLE process, const std::wstring& path) {
     VirtualFreeEx(process, stub, 0, MEM_RELEASE);
     if (waited != WAIT_OBJECT_0 || exitCode != 0) { result.error = detail; return result; }
 
-    // Final protections per section, then erase MZ/PE so a memory walk over
-    // committed pages cannot recognise the mapped image.
-    sec = IMAGE_FIRST_SECTION(nt);
-    for (int i = 0; i < nt->FileHeader.NumberOfSections; ++i, ++sec) {
-        DWORD old = 0;
-        VirtualProtectEx(process, reinterpret_cast<LPVOID>(remote + sec->VirtualAddress),
-                         sec->Misc.VirtualSize ? sec->Misc.VirtualSize : sec->SizeOfRawData,
-                         SectionProtection(*sec), &old);
-    }
-
+    // Erase the image signatures without destroying the structure the CRT
+    // still walks at runtime:
+    //   * "MZ" at the base and the PE signature behind e_lfanew -> zeroed,
+    //     so neither a byte scan nor a header walk can recognise the image;
+    //   * e_lfanew and the section table -> untouched: they are offsets, and
+    //     MinGW's `__mingw_GetSectionForAddress` and other header walkers read
+    //     them after init; the loader itself leaves this page intact too;
+    //   * the header page -> left read-only, so it can be walked but not
+    //     rewritten.
+    // Exception handling for the image itself is covered by
+    // RtlAddFunctionTable above: without an LDR entry the loader never
+    // registers this image's RUNTIME_FUNCTION entries, and the first C++
+    // exception thrown inside the mapped module would terminate the process.
     DWORD old = 0;
+    result.headerErased = false;
     if (VirtualProtectEx(process, reinterpret_cast<LPVOID>(remote), headersSize,
                          PAGE_READWRITE, &old)) {
-        std::vector<unsigned char> zeros(headersSize, 0);
-        WriteRemote(process, remote, zeros.data(), zeros.size());
-        VirtualProtectEx(process, reinterpret_cast<LPVOID>(remote), headersSize, old, &old);
+        unsigned char zero[64]{};
+        const bool dosCleared = WriteRemote(process, remote, zero, sizeof(zero));
+        const size_t ntOff = RvaToOffset(image, dos->e_lfanew);
+        bool sigCleared = false;
+        if (ntOff && ntOff + sizeof(DWORD) <= image.size()) {
+            DWORD sig = 0;
+            std::memcpy(&sig, image.data() + ntOff, sizeof(DWORD));
+            sigCleared = (sig != IMAGE_NT_SIGNATURE) ||
+                         WriteRemote(process, remote + dos->e_lfanew, zero, sizeof(DWORD));
+        }
+        DWORD protNow = 0;
+        VirtualProtectEx(process, reinterpret_cast<LPVOID>(remote), headersSize, PAGE_READONLY,
+                         &protNow);
+
+        // Read the signatures back instead of trusting the writes.
+        unsigned char probe[2]{};
+        SIZE_T got = 0;
+        const bool dosOk = ReadProcessMemory(process, reinterpret_cast<LPCVOID>(remote), probe,
+                                             2, &got) &&
+                           got == 2 && !(probe[0] == 'M' && probe[1] == 'Z');
+        DWORD sigNow = 0;
+        const bool sigOk = ntOff && ReadProcessMemory(process,
+                                                      reinterpret_cast<LPCVOID>(
+                                                          remote + dos->e_lfanew),
+                                                      &sigNow, sizeof(sigNow), &got) &&
+                           got == sizeof(sigNow) && sigNow != IMAGE_NT_SIGNATURE;
+        result.headerErased = dosCleared && sigCleared && dosOk && sigOk;
+        if (!result.headerErased) {
+            result.note = "image signatures are still readable at the base";
+        }
     }
 
     result.base = remote;
