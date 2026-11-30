@@ -13,7 +13,9 @@ echo [4/6] hde64.c
 gcc -O2 -Ivendor\minhook\include -Ivendor\minhook\src -c vendor\minhook\src\hde\hde64.c -o obj\hde64.o || goto :err
 
 echo [5/6] executor.dll
-g++ -O2 -shared -static -static-libgcc -static-libstdc++ ^
+rem --exclude-all-symbols: MinGW's default exports *every* symbol, which puts
+rem every mangled name plus the image's own file name into the export table.
+g++ -O2 -shared -static -static-libgcc -static-libstdc++ -s -Wl,--exclude-all-symbols ^
     -Ivendor\minhook\include -Iexecutor ^
     executor\dllmain.cpp executor\env.cpp executor\rbx.cpp executor\sigs.cpp ^
     obj\buffer.o obj\hook.o obj\trampoline.o obj\hde64.o ^

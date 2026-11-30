@@ -25,6 +25,7 @@
 #include "MinHook.h"
 #include "env.h"
 #include "luau.h"
+#include "obf.h"
 #include "rbx.h"
 #include "sigs.h"
 
@@ -72,7 +73,7 @@ std::string LocalDir() {
     char buf[MAX_PATH * 2]{};
     DWORD n = GetEnvironmentVariableA("LOCALAPPDATA", buf, sizeof(buf));
     if (!n || n >= sizeof(buf)) return {};
-    return std::string(buf) + "\\Zaka";
+    return std::string(buf) + OB("\\Zaka");
 }
 
 std::string ScriptsDir() {
@@ -255,12 +256,12 @@ void SetupOutput(const Channel& ch) {
     }
     if (usable) {
         if (ch.fileMode) return;  // log could not be opened; keep what we have
-        SetConsoleTitleA("Zaka Executor  |  type help");
+        SetConsoleTitleA(OB("Zaka Executor  |  type help").c_str());
         return;
     }
 
     AllocConsole();
-    SetConsoleTitleA("Zaka Executor  |  type help");
+    SetConsoleTitleA(OB("Zaka Executor  |  type help").c_str());
     FILE* dummy = nullptr;
     freopen_s(&dummy, "CONOUT$", "w", stdout);
     freopen_s(&dummy, "CONOUT$", "w", stderr);
@@ -301,7 +302,7 @@ void DrainQueue(lua_State* L) {
     }
     for (const Job& job : jobs) {
         if (env::Execute(L, job.source, job.chunkname)) {
-            Log("[zaka] ran %s", job.chunkname.c_str());
+            Log(OB("[zaka] ran %s").c_str(), job.chunkname.c_str());
         } else {
             Log("%s", env::LastError().c_str());
         }
@@ -323,7 +324,7 @@ void QueueAutoExec() {
         std::string src;
         if (!ReadWholeFile(file, src)) continue;
         PushJob("@" + file, src);
-        Log("[zaka] autoexec queued %s", BaseName(file).c_str());
+        Log(OB("[zaka] autoexec queued %s").c_str(), BaseName(file).c_str());
     }
 }
 
@@ -337,11 +338,14 @@ int HookLuauLoad(lua_State* L, const char* chunkname, const char* data,
             const bool installed = env::Install(L);
             g_envInstalled.store(installed);
             g_state.store(L, std::memory_order_release);
-            Log("[zaka] attached to game state (chunk: %s)", chunkname ? chunkname : "?");
+            Log(OB("[zaka] attached to game state (chunk: %s)").c_str(),
+                chunkname ? chunkname : "?");
             if (installed) {
-                Log("[zaka] print / warn / getgenv installed");
+                Log("%s", OB("[zaka] print / warn / getgenv installed").c_str());
             } else {
-                Log("[zaka] running in fallback mode: script output stays in the Roblox log");
+                Log("%s",
+                    OB("[zaka] running in fallback mode: script output stays in the "
+                       "Roblox log").c_str());
             }
             QueueAutoExec();
         }
@@ -384,8 +388,9 @@ bool TryAttach(bool quiet) {
             g_resolved.store(true);
         } else {
             if (!quiet) {
-                Log("  signatures for this build are incomplete (see docs/FINDING_SIGS.md)");
-                Log("  drop a sigs.ini next to executor.dll or run: sigs reload");
+                Log("%s", OB("  signatures for this build are incomplete "
+                             "(see docs/FINDING_SIGS.md)").c_str());
+                Log("%s", OB("  drop a sigs.ini next to the DLL or run: sigs reload").c_str());
             }
             return false;
         }
@@ -566,7 +571,7 @@ void ExecLine(std::string line) {
 void ConsoleLoop() {
     std::string line;
     for (;;) {
-        printf("zaka> ");
+        printf("%s", OB("zaka> ").c_str());
         fflush(stdout);
         if (!std::getline(std::cin, line)) break;
         ExecLine(line);
@@ -601,14 +606,13 @@ void Worker() {
     g_channel = LoadChannel();
     SetupOutput(g_channel);
 
-    printf(
-        "\n"
-        "  Zaka Executor 1.1\n"
-        "  ------------------------------------------\n");
+    printf("%s", OB("\n"
+                     "  Zaka Executor 1.1\n"
+                     "  ------------------------------------------\n").c_str());
     fflush(stdout);  // file mode is fully buffered: never sit on the banner
 
     rbx::ModuleInfo mod;
-    printf("  looking for the game module ...\n");
+    printf("%s", OB("  looking for the game module ...\n").c_str());
     fflush(stdout);
     for (int i = 0; i < 20 && !rbx::FindModule(mod); ++i) Sleep(500);
     fflush(stdout);

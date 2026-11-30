@@ -10,6 +10,8 @@
 #include <mutex>
 #include <sstream>
 
+#include "obf.h"
+
 namespace sigs {
 namespace {
 
@@ -73,7 +75,7 @@ std::string LocalAppDataDir() {
     char buf[MAX_PATH * 2]{};
     DWORD n = GetEnvironmentVariableA("LOCALAPPDATA", buf, sizeof(buf));
     if (!n || n >= sizeof(buf)) return {};
-    return std::string(buf) + "\\Zaka";
+    return std::string(buf) + OB("\\Zaka");
 }
 
 std::vector<std::string> ListIni(const std::string& dir) {
@@ -161,7 +163,7 @@ size_t LoadAuto(std::string* report) {
         }
         total += LoadFile(dir + "\\sigs.ini", report) ? 1 : 0;
     }
-    if (!total) Note(report, "  no sigs.ini found next to executor.dll or in %LOCALAPPDATA%\\Zaka");
+    if (!total) Note(report, OB("  no sigs.ini found next to the DLL or in %LOCALAPPDATA%\\Zaka"));
     return total;
 }
 

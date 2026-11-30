@@ -1,11 +1,15 @@
 #include "env.h"
 
+#include <windows.h>
+
 #include <atomic>
 #include <cstdio>
+#include <deque>
 #include <mutex>
 #include <string>
 
 #include "luau.h"
+#include "obf.h"
 
 namespace env {
 namespace {
@@ -65,16 +69,16 @@ std::string ConcatArgs(lua_State* L) {
     return out;
 }
 
-int zaka_print(lua_State* L) {
+int PrintImpl(lua_State* L) {
     const std::string s = ConcatArgs(L);
     printf("%s\n", s.c_str());
     fflush(stdout);
     return 0;
 }
 
-int zaka_warn(lua_State* L) {
+int WarnImpl(lua_State* L) {
     const std::string s = ConcatArgs(L);
-    printf("[warn] %s\n", s.c_str());
+    printf("%s %s\n", OB("[warn]").c_str(), s.c_str());
     fflush(stdout);
     return 0;
 }
@@ -83,14 +87,17 @@ int zaka_warn(lua_State* L) {
 // the stock loadstring in most published places, so expose ours when the
 // closure/global API is available. Returns the error object on compile failure
 // (standard Luau behaviour: loadstring returns nil, err).
-int zaka_loadstring(lua_State* L) {
+int LoadstringImpl(lua_State* L) {
     size_t len = 0;
     const char* src = luau.lua_tolstring ? luau.lua_tolstring(L, 1, &len) : nullptr;
     if (!src) {
         if (luau.lua_pushnil) luau.lua_pushnil(L);
         return luau.lua_pushnil ? 1 : 0;
     }
-    if (luau.luau_load(L, "@zaka_loadstring", src, len, 0) != 0) {
+    // Chunk name is user visible in every traceback, so it must not spell out
+    // the tool that compiled it.
+    const std::string chunkname = OB("@loadstring");
+    if (luau.luau_load(L, chunkname.c_str(), src, len, 0) != 0) {
         if (luau.lua_pushnil && luau.lua_pushvalue) {
             luau.lua_pushnil(L);        // f = nil
             luau.lua_pushvalue(L, -2);  // err = message from luau_load
@@ -101,14 +108,31 @@ int zaka_loadstring(lua_State* L) {
     return 1;      // compiled chunk
 }
 
+// The table behind getgenv() used to live under a global named after the
+// tool - a free signature for anything walking the game's global table.
+// Pick a name once per injection instead; scripts only ever reach it through
+// the `getgenv` function, so nothing about the API changes.
+const std::string& GenvKey() {
+    static const std::string key = [] {
+        char buf[32];
+        const unsigned long long seed =
+            (static_cast<unsigned long long>(GetCurrentProcessId()) << 32) ^
+            GetTickCount64();
+        snprintf(buf, sizeof(buf), "_%016llx", seed & 0xFFFFFFFFFFFFULL);
+        return std::string(buf);
+    }();
+    return key;
+}
+
 // getgenv() -> shared table scripts use to talk to each other.
-int zaka_getgenv(lua_State* L) {
-    luau.lua_getglobal(L, "__zaka_genv");
+int GetgenvImpl(lua_State* L) {
+    const std::string& key = GenvKey();
+    luau.lua_getglobal(L, key.c_str());
     if (luau.lua_type(L, -1) != LUA_TTABLE) {
         luau.lua_settop(L, -2);  // drop the nil
         luau.lua_createtable(L, 0, 0);
         luau.lua_pushvalue(L, -1);
-        luau.lua_setglobal(L, "__zaka_genv");
+        luau.lua_setglobal(L, key.c_str());
     }
     return 1;
 }
@@ -142,11 +166,21 @@ std::string PopError(lua_State* L, const char* stage) {
 
 }  // namespace
 
+// Luau keeps the *pointer* handed to lua_pushcclosurek as the closure's
+// debug name, so a decrypted literal must outlive the statement. Copies go
+// into a pool that lives for the rest of the process (heap, never in the
+// module's own pages) and the caller gets a stable c_str().
+const char* Pooled(const std::string& s) {
+    static std::deque<std::string> pool;
+    pool.push_back(s);  // deque: elements are never relocated by push_back
+    return pool.back().c_str();
+}
+
 static void InstallImpl(lua_State* L) {
-    SetGlobal(L, "print", zaka_print);
-    SetGlobal(L, "warn", zaka_warn);
-    SetGlobal(L, "loadstring", zaka_loadstring);
-    SetGlobal(L, "getgenv", zaka_getgenv);
+    SetGlobal(L, Pooled(OB("print")), PrintImpl);
+    SetGlobal(L, Pooled(OB("warn")), WarnImpl);
+    SetGlobal(L, Pooled(OB("loadstring")), LoadstringImpl);
+    SetGlobal(L, Pooled(OB("getgenv")), GetgenvImpl);
     g_captures.store(true);
 }
 
@@ -158,11 +192,11 @@ bool Install(lua_State* L) {
 
 bool Execute(lua_State* L, const std::string& src, const std::string& chunkname) {
     if (!L) {
-        SetError("[zaka] no live lua_State yet");
+        SetError(OB("[zaka] no live lua_State yet"));
         return false;
     }
     if (!luau.CoreReady()) {
-        SetError("[zaka] luau_load / lua_pcall are not resolved for this build");
+        SetError(OB("[zaka] luau_load / lua_pcall are not resolved for this build"));
         return false;
     }
 

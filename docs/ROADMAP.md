@@ -58,11 +58,29 @@ Cập nhật: 2026-11-30. Trạng thái tính theo commit `0c9ec4f` (source đã
     trong `cmd` đều được trả lời trong `log`, file `cmd` được đọc hết,
     tiến trình host còn sống.
 
-- [ ] **Xoá chuỗi tĩnh nhận diện được trong module.**
-  - Còn plaintext: `[zaka]` (`executor/env.cpp`), `__zaka_genv`, banner của
-    `dllmain.cpp`, tên file `executor.dll`.
-  - Xong khi: đổi global `getgenv` thành tên sinh ngẫu nhiên theo lần inject,
-    mã hoá chuỗi log/banner khi biên dịch, đổi tên file output theo config.
+- [x] **Xoá chuỗi tĩnh nhận diện được trong module.** — xong, có test.
+  - `executor/obf.h`: `OB("...")` mã hoá chuỗi **tại thời điểm biên dịch**
+    (XOR theo index, key nằm trong code chứ không có bảng key trong `.rdata`);
+    plaintext chỉ tồn tại trên stack/SSO lúc chạy, không ghi ngược vào trang
+    của module → quét bộ nhớ cũng không ra.
+  - Chi tiết khó: nếu chỉ giải mã trong một vòng lặp constexpr, `-O2` **fold
+    toàn bộ** và đổ plaintext ngược lại `.rodata` (mình bắt được đúng 16 byte
+    `[zaka] autoexec ` / `Zaka Executor  |` trong ảnh nhị phân). Đọc
+    ciphertext qua `volatile` để bắt buộc phải load thật lúc chạy → hết fold.
+  - Các chuỗi đã mã hoá: banner, tiêu đề console, prompt, mọi `Log("[zaka] ...")`,
+    `@loadstring` chunk name, `\\Zaka` (thư mục config), thông báo `sigs.ini`,
+    `docs/FINDING_SIGS.md`.
+  - Global storage của `getgenv` giờ là tên sinh ngẫu nhiên theo lần inject
+    (`_%016llx` từ pid + tick), không còn `__zaka_genv` để quét. **Lưu ý lệch
+    so với chữ trong mục này**: tên API `getgenv` **giữ nguyên** — đổi nó thì
+    mọi script dùng `getgenv()` hỏng; chỉ phần *dạng nội bộ* mới random.
+  - Link `-s` (bỏ symbol table: hết `_ZN3env...zaka_*`) và
+    `-Wl,--exclude-all-symbols`: MinGW mặc định export **toàn bộ** symbol nên
+    bảng export còn chứa cả tên file `executor.dll` — giờ `.edata` không còn.
+  - Xong khi: `python tests/test_strings.py` PASS — ảnh nhị phân không còn
+    `zaka/Zaka/__zaka_genv/@zaka_loadstring/executor.dll/FINDING_SIGS`,
+    không có export directory, và DLL vẫn tự dựng lại được banner + help lúc
+    chạy (inject vào host rồi đọc stdout).
 
 - [ ] **Giấu vùng hook inline.**
   - MinHook sửa prologue của `luau_load`/`task_step`; integrity scan so sánh
