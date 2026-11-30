@@ -21,7 +21,8 @@ add_library(executor SHARED
     executor/dllmain.cpp
     executor/env.cpp
     executor/rbx.cpp
-    executor/sigs.cpp)
+    executor/sigs.cpp
+    executor/drhook.cpp)
 target_link_libraries(executor PRIVATE minhook psapi)
 target_include_directories(executor PRIVATE executor)
 if (MSVC)
@@ -36,6 +37,10 @@ if (MSVC)
     target_compile_options(zaka-injector PRIVATE /MT)
     set_property(TARGET zaka-injector PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded")
     set_target_properties(zaka-injector PROPERTIES LINK_FLAGS "/SUBSYSTEM:CONSOLE /ENTRY:wmainCRTStartup")
+endif()
+if (MINGW)
+    # wmain needs the wide-character entry point, same as build.bat's -municode
+    target_link_options(zaka-injector PRIVATE -municode)
 endif()
 
 # keep the signature template next to the binaries

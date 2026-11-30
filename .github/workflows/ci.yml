@@ -1,0 +1,78 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  # The real build: the same toolchain build.bat uses (MSYS2 UCRT64 gcc), then
+  # the whole acceptance suite - manual map, file channel, strings, debug
+  # register hooks, line numbers. Everything runs against the artifacts
+  # build.bat just produced, so a green run means the repo builds and passes
+  # exactly as documented in README.md.
+  mingw:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-python
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+
+      - name: build (build.bat)
+        run: cmd //c build.bat
+
+      - name: "tests: manual map"
+        run: python tests/test_manualmap.py
+
+      - name: "tests: file channel"
+        run: python tests/test_file_channel.py
+
+      - name: "tests: no identifying strings"
+        run: python tests/test_strings.py
+
+      - name: "tests: hooks leave bytes untouched"
+        run: python tests/test_hook_stealth.py
+
+      - name: "tests: error line numbers"
+        run: python tests/test_lineoffset.py
+
+  # Keeps CMakeLists.txt honest - it is easy for it to drift away from
+  # build.bat - and gives the MSVC leg a run. MSVC is advisory for now: it has
+  # not been exercised on this code base yet, so it may not be green; it shows
+  # the state without blocking the MinGW job above.
+  cmake:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: msys2 {0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            mingw-w64-ucrt-x86_64-cmake
+            mingw-w64-ucrt-x86_64-ninja
+      - run: cmake -S . -B build-cmake -G Ninja -DCMAKE_BUILD_TYPE=Release
+      - run: cmake --build build-cmake
+
+  msvc:
+    runs-on: windows-latest
+    continue-on-error: true   # advisory until it has passed once (ROADMAP P2 CI)
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ilammy/msvc-dev-cmd@v1
+      - run: cmake -S . -B build-msvc -A x64
+      - run: cmake --build build-msvc --config Release

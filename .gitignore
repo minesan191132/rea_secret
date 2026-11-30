@@ -1,5 +1,7 @@
 # build output — source only
 obj/
+build-cmake/
+build-msvc/
 build/*.dll
 build/*.exe
 *.o
