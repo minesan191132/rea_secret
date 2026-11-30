@@ -91,6 +91,19 @@ def main():
         if os.path.exists(p):
             os.remove(p)
 
+    # console=1 so the mapped DLL keeps its old behaviour (commands on stdin,
+    # output on stdout) and this test can talk to it through the host's pipes.
+    zaka = os.path.join(os.environ.get("LOCALAPPDATA", ""), "Zaka")
+    os.makedirs(zaka, exist_ok=True)
+    ini = os.path.join(zaka, "z.ini")
+    try:
+        with open(ini, "r", encoding="utf-8") as f:
+            backup = f.read()
+    except OSError:
+        backup = ""
+    with open(ini, "w", encoding="utf-8") as f:
+        f.write("console=1\nlog=z_manualmap.log\ncmd=z_manualmap.cmd\n")
+
     failures = []
     host = subprocess.Popen(
         [HOST], cwd=BUILD, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
@@ -224,6 +237,14 @@ def main():
         try:
             host.stdout.close()
         except Exception:
+            pass
+        try:
+            if backup:
+                with open(ini, "w", encoding="utf-8") as f:
+                    f.write(backup)
+            else:
+                os.remove(ini)
+        except OSError:
             pass
 
     print()

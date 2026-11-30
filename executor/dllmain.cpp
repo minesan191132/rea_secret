@@ -14,8 +14,11 @@
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <io.h>
 #include <iostream>
 #include <mutex>
+#include <share.h>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -127,6 +130,150 @@ std::vector<std::string> ListLua(const std::string& dir) {
     FindClose(h);
     std::sort(out.begin(), out.end());
     return out;
+}
+
+// ------------------------------------------------------- I/O channel -------
+
+std::string Trim(const std::string& s);  // defined with the command loop
+
+// Which console the injector's config asks for (see WriteBootstrap in
+// injector/main.cpp):
+//
+//   %LOCALAPPDATA%\Zaka\z.ini
+//     console=0   no window at all: output is appended to `log`, commands are
+//                 read from `cmd` (the default, and the only sane choice for
+//                 a GUI target such as Roblox)
+//     console=1   old behaviour: a console in the target process, typed
+//                 commands on stdin
+//     log=z.log   log file, relative names resolve to the Zaka directory
+//     cmd=z.cmd   command file, only read when console=0
+//
+// Without a z.ini the DLL never *creates* a window on its own: it uses the
+// console the host process already has, and when there is none it falls back
+// to the file channel.
+struct Channel {
+    bool fileMode = false;
+    std::string logPath;
+    std::string cmdPath;
+};
+
+Channel g_channel;
+
+std::string ZakaValue(const std::string& raw) {
+    size_t p = raw.find_first_of(";#");
+    std::string v = Trim(p == std::string::npos ? raw : raw.substr(0, p));
+    return v;
+}
+
+bool IsAbsolute(const std::string& p) {
+    return (p.size() > 1 && p[1] == ':') || (!p.empty() && (p[0] == '\\' || p[0] == '/'));
+}
+
+std::string ResolveChannelPath(const std::string& dir, const std::string& value) {
+    if (value.empty()) return {};
+    if (IsAbsolute(value)) return value;
+    return dir.empty() ? value : dir + "\\" + value;
+}
+
+bool HasConsole() {
+    HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+    if (!out || out == INVALID_HANDLE_VALUE) return false;
+    const DWORD type = GetFileType(out);
+    if (type == FILE_TYPE_PIPE || type == FILE_TYPE_DISK) return false;
+    DWORD mode = 0;
+    return type == FILE_TYPE_CHAR && GetConsoleMode(out, &mode);
+}
+
+Channel LoadChannel() {
+    const std::string dir = LocalDir();
+    Channel ch;
+    ch.logPath = dir.empty() ? std::string("z.log") : dir + "\\z.log";
+    ch.cmdPath = dir.empty() ? std::string("z.cmd") : dir + "\\z.cmd";
+    if (!HasConsole()) ch.fileMode = true;
+
+    std::string text;
+    const std::string ini = dir.empty() ? std::string() : dir + "\\z.ini";
+    if (ini.empty() || !ReadWholeFile(ini, text)) return ch;
+
+    std::istringstream in(text);
+    std::string line;
+    while (std::getline(in, line)) {
+        line = Trim(line);
+        if (line.empty() || line[0] == ';' || line[0] == '#') continue;
+        const size_t eq = line.find('=');
+        if (eq == std::string::npos) continue;
+        const std::string key = Trim(line.substr(0, eq));
+        const std::string value = ZakaValue(line.substr(eq + 1));
+        if (value.empty()) continue;
+
+        if (key == "console") {
+            ch.fileMode = (value == "0" || value == "off" || value == "false");
+        } else if (key == "log") {
+            ch.logPath = ResolveChannelPath(dir, value);
+        } else if (key == "cmd") {
+            ch.cmdPath = ResolveChannelPath(dir, value);
+        }
+    }
+    if (ch.fileMode && (ch.logPath.empty() || ch.cmdPath.empty())) ch.fileMode = false;
+    return ch;
+}
+
+// Leaves stdout/stderr alone when the host already has a usable console in
+// console mode, points them at the log file otherwise, and only allocates a
+// window when neither is possible (console=1 with a windowed target).
+// Opens `path` in append mode with sharing turned on (FILE_SHARE_READ|WRITE).
+//
+// `freopen_s` / `fopen` on UCRT take an *exclusive* lock: any other process -
+// the injector, a log tail, the test harness - then gets ERROR_SHARING_VIOLATION
+// on its first read and can never watch the log while the executor is running.
+// _fsopen(..., _SH_DENYNO) keeps one shared handle, and the dup2 onto fd 1/2
+// makes stdout and stderr both point at it, so the streams are not two
+// competing handles on the file either. Returns false when the file cannot be
+// opened at all, leaving stdio untouched.
+bool AttachLog(const std::string& path) {
+    FILE* f = _fsopen(path.c_str(), "a", _SH_DENYNO);
+    if (!f) return false;
+    fflush(stdout);
+    fflush(stderr);
+    const bool ok = _dup2(_fileno(f), 1) == 0 && _dup2(_fileno(f), 2) == 0;
+    _close(_fileno(f));  // fd 1/2 keep the handle alive
+    return ok;
+}
+
+void SetupOutput(const Channel& ch) {
+    if (ch.fileMode) {
+        if (AttachLog(ch.logPath)) return;
+    }
+
+    HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
+    bool usable = false;
+    if (out && out != INVALID_HANDLE_VALUE) {
+        const DWORD type = GetFileType(out);
+        DWORD mode = 0;
+        usable = type == FILE_TYPE_PIPE || type == FILE_TYPE_DISK ||
+                 (type == FILE_TYPE_CHAR && GetConsoleMode(out, &mode));
+    }
+    if (usable) {
+        if (ch.fileMode) return;  // log could not be opened; keep what we have
+        SetConsoleTitleA("Zaka Executor  |  type help");
+        return;
+    }
+
+    AllocConsole();
+    SetConsoleTitleA("Zaka Executor  |  type help");
+    FILE* dummy = nullptr;
+    freopen_s(&dummy, "CONOUT$", "w", stdout);
+    freopen_s(&dummy, "CONOUT$", "w", stderr);
+    freopen_s(&dummy, "CONIN$", "r", stdin);
+}
+
+void TruncateFile(const std::string& path) {
+    HANDLE h = CreateFileA(path.c_str(), GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE,
+                           nullptr, OPEN_EXISTING, 0, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return;
+    SetFilePointer(h, 0, nullptr, FILE_BEGIN);
+    SetEndOfFile(h);
+    CloseHandle(h);
 }
 
 // ------------------------------------------------------------------ queue ---
@@ -363,98 +510,108 @@ void CmdExec(const std::string& rawPath) {
     if (!g_state.load()) printf("  waiting for a game state before it can run\n");
 }
 
+// Runs one command. Both channels (typed console / command file) go through
+// here, so the two paths can never drift apart.
+void ExecLine(std::string line) {
+    line = Trim(line);
+    if (line.empty()) return;
+
+    if (line == "help" || line == "?") {
+        PrintHelp();
+    } else if (line == "clear") {
+        if (g_channel.fileMode) {
+            printf("  clear only makes sense on a console\n");
+        } else {
+            system("cls");
+        }
+    } else if (line == "state" || line == "status") {
+        CmdState();
+    } else if (line == "sigs") {
+        printf("%s", rbx::SignatureReport().c_str());
+    } else if (line == "sigs reload") {
+        CmdSigsReload();
+    } else if (line == "sigs path") {
+        if (sigs::Sources().empty()) {
+            printf("  no sigs file loaded (compiled-in defaults only)\n");
+        }
+        for (const std::string& s : sigs::Sources()) printf("  %s\n", s.c_str());
+    } else if (line == "scripts") {
+        const std::string dir = ScriptsDir();
+        const std::vector<std::string> files = ListLua(dir);
+        printf("  %s  (%d file%s)\n", dir.c_str(), static_cast<int>(files.size()),
+               files.size() == 1 ? "" : "s");
+        for (const std::string& f : files) printf("    %s\n", BaseName(f).c_str());
+    } else if (line == "autoexec") {
+        g_autoRan.store(false);
+        QueueAutoExec();
+        printf("  autoexec queued (%d)\n", static_cast<int>(QueueSize()));
+    } else if (line == "queue") {
+        printf("  %d pending\n", static_cast<int>(QueueSize()));
+    } else if (line == "cancel") {
+        ClearQueue();
+        printf("  queue cleared\n");
+    } else if (line.rfind("exec ", 0) == 0) {
+        CmdExec(Trim(line.substr(5)));
+    } else if (line.rfind("lua ", 0) == 0) {
+        PushJob("=console", line.substr(4));
+        printf("  queued\n");
+    } else if (GetFileAttributesA(line.c_str()) != INVALID_FILE_ATTRIBUTES) {
+        CmdExec(line);
+    } else {
+        printf("  unknown command, try 'help'\n");
+    }
+    fflush(stdout);
+}
+
 void ConsoleLoop() {
     std::string line;
     for (;;) {
         printf("zaka> ");
         fflush(stdout);
         if (!std::getline(std::cin, line)) break;
-        line = Trim(line);
-        if (line.empty()) continue;
+        ExecLine(line);
+    }
+}
 
-        if (line == "help" || line == "?") {
-            PrintHelp();
-        } else if (line == "clear") {
-            system("cls");
-        } else if (line == "state" || line == "status") {
-            CmdState();
-        } else if (line == "sigs") {
-            printf("%s", rbx::SignatureReport().c_str());
-        } else if (line == "sigs reload") {
-            CmdSigsReload();
-        } else if (line == "sigs path") {
-            if (sigs::Sources().empty()) {
-                printf("  no sigs file loaded (compiled-in defaults only)\n");
-            }
-            for (const std::string& s : sigs::Sources()) printf("  %s\n", s.c_str());
-        } else if (line == "scripts") {
-            const std::string dir = ScriptsDir();
-            const std::vector<std::string> files = ListLua(dir);
-            printf("  %s  (%d file%s)\n", dir.c_str(), static_cast<int>(files.size()),
-                   files.size() == 1 ? "" : "s");
-            for (const std::string& f : files) printf("    %s\n", BaseName(f).c_str());
-        } else if (line == "autoexec") {
-            g_autoRan.store(false);
-            QueueAutoExec();
-            printf("  autoexec queued (%d)\n", static_cast<int>(QueueSize()));
-        } else if (line == "queue") {
-            printf("  %d pending\n", static_cast<int>(QueueSize()));
-        } else if (line == "cancel") {
-            ClearQueue();
-            printf("  queue cleared\n");
-        } else if (line.rfind("exec ", 0) == 0) {
-            CmdExec(Trim(line.substr(5)));
-        } else if (line.rfind("lua ", 0) == 0) {
-            PushJob("=console", line.substr(4));
-            printf("  queued\n");
-        } else if (GetFileAttributesA(line.c_str()) != INVALID_FILE_ATTRIBUTES) {
-            CmdExec(line);
-        } else {
-            printf("  unknown command, try 'help'\n");
-        }
+// console=0: no window, no stdin. Commands arrive in `cmd` (one per line) and
+// every reply lands in `log`, so the injector side only needs to write a file.
+void FileCommandLoop(const Channel& ch) {
+    printf("  channel : file mode, commands from %s\n", ch.cmdPath.c_str());
+    printf("  output  : %s\n", ch.logPath.c_str());
+    fflush(stdout);
+
+    for (;;) {
+        Sleep(200);
+        std::string text;
+        if (!ReadWholeFile(ch.cmdPath, text) || text.empty()) continue;
+        TruncateFile(ch.cmdPath);
+
+        std::istringstream in(text);
+        std::string line;
+        while (std::getline(in, line)) ExecLine(line);
         fflush(stdout);
     }
 }
 
 // ----------------------------------------------------------------- main ----
 
-// Uses the console the injector already gave us, allocates one when the host
-// process has none, and leaves redirected stdio alone so the DLL can be run
-// from a test harness / CI without spawning a window.
-void SetupConsole() {
-    HANDLE out = GetStdHandle(STD_OUTPUT_HANDLE);
-    bool usable = false;
-    if (out && out != INVALID_HANDLE_VALUE) {
-        const DWORD type = GetFileType(out);
-        DWORD mode = 0;
-        usable = type == FILE_TYPE_PIPE || type == FILE_TYPE_DISK ||
-                 (type == FILE_TYPE_CHAR && GetConsoleMode(out, &mode));
-    }
-
-    if (usable) {
-        SetConsoleTitleA("Zaka Executor  |  type help");
-        return;
-    }
-
-    AllocConsole();
-    SetConsoleTitleA("Zaka Executor  |  type help");
-    FILE* dummy = nullptr;
-    freopen_s(&dummy, "CONOUT$", "w", stdout);
-    freopen_s(&dummy, "CONOUT$", "w", stderr);
-    freopen_s(&dummy, "CONIN$", "r", stdin);
-}
+// ----------------------------------------------------------------- main ----
 
 void Worker() {
-    SetupConsole();
+    g_channel = LoadChannel();
+    SetupOutput(g_channel);
 
     printf(
         "\n"
         "  Zaka Executor 1.1\n"
         "  ------------------------------------------\n");
+    fflush(stdout);  // file mode is fully buffered: never sit on the banner
 
     rbx::ModuleInfo mod;
     printf("  looking for the game module ...\n");
+    fflush(stdout);
     for (int i = 0; i < 20 && !rbx::FindModule(mod); ++i) Sleep(500);
+    fflush(stdout);
 
     if (mod.base) {
         printf("  module : %s  base %p  size 0x%zX\n", mod.name.c_str(),
@@ -469,6 +626,12 @@ void Worker() {
         printf("  will keep retrying every 3s until the game state is found\n");
     }
     PrintHelp();
+    fflush(stdout);
+
+    if (g_channel.fileMode) {
+        FileCommandLoop(g_channel);
+        return;  // unreachable: the file channel never ends
+    }
 
     ConsoleLoop();
     // No input stream (headless test harness / injected into a process whose

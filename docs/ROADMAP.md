@@ -5,17 +5,26 @@ Cập nhật: 2026-11-30. Trạng thái tính theo commit `0c9ec4f` (source đã
 
 ## P0 — chặn ngay trước khi dùng trên client thật
 
-- [ ] **Sửa manual map crash khi gọi `DllMain`.**
-  - Hiện tại: `injector/manualmap.cpp` ánh xạ PE, resolve import/reloc/TLS,
-    rồi stub gọi entry point. Trên host test, thread init thoát `0xc0000005`.
-    Bỏ riêng lời gọi entry thì inject thành công, host sống → lỗi nằm ở đường
-    dẫn init, không phải ở bản đồ section/import.
-  - Chỗ cần kiểm tra: `tls.AddressOfCallBacks` đang đọc từ image local **chưa**
-    apply relocation; entry point MinGW `DllMainCRTStartup` cần CRT init đúng;
-    alignment stack trong stub; gọi TLS callback trước `_CRT_INIT`.
-  - Xong khi: inject `minimal.dll` và `executor.dll` với `--method manualmap`
-    cho `exit=0`, host còn sống, `GetModuleFileName` trả về 0 trong target,
-    không còn `MZ`/`PE` tại base, và DLL vẫn đọc được `sigs.ini` qua `z.cfg`.
+- [x] **Sửa manual map crash khi gọi `DllMain`.** — xong, có test.
+  - Nguyên nhân thật (không phải TLS/CRT như suy đoán ở trên): stub init chạy
+    khi **toàn bộ image còn `PAGE_READWRITE`** → `call rax` vào `.text` không
+    execute → `STATUS_ACCESS_VIOLATION` ngay instruction đầu.
+    `SectionProtection()` giờ được áp **trước** khi tạo thread init.
+  - Kèm theo: `RtlAddFunctionTable` cho `.pdata` (không có LDR entry thì
+    loader không đăng ký unwind → exception C++ đầu tiên làm chết process);
+    import/stub export resolve qua **module sở hữu** địa chỉ (xử lý forwarder
+    và `api-ms-win-crt-*`); đọc bảng TLS callback từ image local rồi cộng
+    delta đúng 1 lần; xoá đúng chữ ký `MZ`/`PE` giữ `e_lfanew` + section table,
+    header page để read-only, đọc lại để xác nhận; `--method manualmap` thất
+    bại thì dừng hẳn (không rơi xuống `LoadLibrary`).
+  - Xong khi: `python tests/test_manualmap.py` và
+    `python tests/test_manualmap.py --dll build/executor.dll` PASS — inject
+    `minimal.dll` và `executor.dll` với `--method manualmap` cho `exit=0`,
+    host còn sống, `GetModuleFileName` trả về 0 trong target, không còn
+    `MZ`/`PE` tại base, DLL trả lời lệnh `state` trên console của host.
+  - Lưu ý còn lại: image vẫn có section `.tls` (MinGW luôn tạo); mapper
+    **không** cấp TLS index cho thread mới — code dùng static TLS thật sự
+    (`__thread` đọc được giá trị khác giá trị khởi tạo) sẽ chưa an toàn.
 
 - [ ] **Có pattern thật của Roblox đang chạy.**
   - `executor/patterns.h` chỉ là fallback để trống; `docs/sigs.example.ini` là
@@ -33,12 +42,21 @@ Cập nhật: 2026-11-30. Trạng thái tính theo commit `0c9ec4f` (source đã
 
 ## P1 — giảm diện bị quét / ban
 
-- [ ] **Bỏ console window, dùng kênh file cho lệnh và output.**
-  - Injector đã tạo `%LOCALAPPDATA%\Zaka\z.ini` (`console=0`, `log=z.log`,
-    `cmd=z.cmd`) nhưng `executor/dllmain.cpp` vẫn `AllocConsole()` + `printf`.
-    Config đang bị bỏ qua.
-  - Xong khi: `console=0` → không `AllocConsole`, không console handle/window;
-    ghi `z.log`, đọc lệnh từ `z.cmd`; `console=1` vẫn giữ hành vi cũ.
+- [x] **Bỏ console window, dùng kênh file cho lệnh và output.** — xong, có test.
+  - `executor/dllmain.cpp` giờ đọc `%LOCALAPPDATA%\Zaka\z.ini` (khớp với
+    `WriteBootstrap` của injector): `console=0` → **không** `AllocConsole`,
+    stdout/stderr ghép vào `log` (mở sẵn kiểu share-read), lệnh lấy từ `cmd`
+    và trả lời cũng vào `log`; `console=1` giữ nguyên hành vi cũ (console +
+    stdin). Không có `z.ini` thì tự suy ra: đã có console/host dùng chung →
+    dùng như cũ, không có gì → rơi về kênh file.
+  - Chi tiết dễ sai: `freopen_s`/`fopen` trên UCRT khoá file **exclusive** →
+    mọi tiến trình khác đọc `z.log` bị `ERROR_SHARING_VIOLATION`. Phải mở bằng
+    `_fsopen(path, "a", _SH_DENYNO)` rồi `_dup2` vào fd 1/2. Dữ liệu trong file
+    mode là fully-buffered nên phải `fflush()` sau banner và sau mỗi lệnh.
+  - Xong khi: `python tests/test_file_channel.py` PASS — log ra đúng file cấu
+    hình, **không** rò rỉ ra stdout của target, lệnh `state|help|sigs path|queue`
+    trong `cmd` đều được trả lời trong `log`, file `cmd` được đọc hết,
+    tiến trình host còn sống.
 
 - [ ] **Xoá chuỗi tĩnh nhận diện được trong module.**
   - Còn plaintext: `[zaka]` (`executor/env.cpp`), `__zaka_genv`, banner của
@@ -60,14 +78,17 @@ Cập nhật: 2026-11-30. Trạng thái tính theo commit `0c9ec4f` (source đã
   - Xong khi: hoặc xoá nốt các index đó theo phiên bản Windows, hoặc dùng
     hoàn toàn manual map (khi P0-1 đã xong) và bỏ đường LoadLibrary.
 
-- [ ] **Sửa hành vi `--method manualmap` khi map thất bại.**
-  - `main.cpp` hiện in lỗi rồi rơi xuống `LoadLibraryW`, trái với ý nghĩa của
-    việc chỉ định phương thức. Xong khi: explicit method thất bại → dừng,
-    không âm thầm đổi kỹ thuật inject.
+- [x] **Sửa hành vi `--method manualmap` khi map thất bại.** — xong (commit P0-1).
+  - `main.cpp`: `--method manualmap` thất bại → in lỗi và **dừng** với exit 8,
+    không rơi xuống `LoadLibraryW` nữa; có thêm `ModulePresent()` + đối chiếu
+    MZ/PE sau khi map để báo đúng trạng thái.
 
-- [ ] **Ghi đè/Patch PE header an toàn hơn.**
-  - Manual map xoá `SizeOfHeaders` byte sau init. Cần kiểm tra unwind/SEH và
-    giải quyết trường hợp CRT đọc lại header lúc chạy worker thread.
+- [x] **Ghi đè/Patch PE header an toàn hơn.** — xong (commit P0-1).
+  - Sau init: chỉ xoá chữ ký `MZ` (đầu image) và `PE\0\0` sau `e_lfanew`,
+    **giữ nguyên** `e_lfanew` + section table (các walker của CRT/loader đọc
+    chúng lúc runtime), page header để `PAGE_READONLY`, rồi **đọc lại** để xác
+    nhận (`Result::headerErased`, injector in ra). Unwind info đăng ký riêng
+    bằng `RtlAddFunctionTable` thay vì phụ thuộc LDR entry.
 
 ## P2 — mở rộng năng lực
 
