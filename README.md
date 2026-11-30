@@ -191,6 +191,7 @@ trong repo này.
 ## Giới hạn
 
 Checklist việc còn lại (kèm tiêu chí xong việc): `docs/ROADMAP.md`.
+Phạm vi script và game chạy được: `docs/SCRIPTS_AND_GAMES.md`.
 
 - Không set identity (`setidentity`/`getrawmetatable`/`hookfunction`/`getsenv`):
   cần offset `ScriptContext`, khác mỗi version.
@@ -198,6 +199,9 @@ Checklist việc còn lại (kèm tiêu chí xong việc): `docs/ROADMAP.md`.
 - Chưa có UI ImGui (đang là console).
 - `print` bị thay bằng bản của zaka; muốn giữ log gốc của game thì để trống
   `lua_pushcclosurek` trong `sigs.ini` (chạy fallback mode).
+- `loadstring` do zaka cài khi `EnvReady`; loader bên ngoài (ScriptBlox,
+  Luarmor...) vẫn cần identity/hook API nên thường dừng ở bước sau đó.
+  Dùng `scripts/test_luarmor.lua` để thấy bước dừng cụ thể.
 - Ở fallback mode, số dòng báo lỗi lệch 1 (source bị bọc thêm 1 dòng).
 
 ## Ghi chú

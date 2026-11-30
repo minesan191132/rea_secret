@@ -92,7 +92,7 @@ struct LuauApi {
     // Enough to inject print / warn / getgenv and a generator of our own.
     bool EnvReady() const {
         return lua_pushcclosurek && lua_setglobal && lua_getglobal &&
-               lua_type && lua_createtable && lua_settop;
+               lua_type && lua_tolstring && lua_createtable && lua_settop;
     }
 
     int ResolvedCount() const;

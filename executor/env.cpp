@@ -79,6 +79,28 @@ int zaka_warn(lua_State* L) {
     return 0;
 }
 
+// loadstring(src) -> compiled chunk in the game's global env. Roblox disables
+// the stock loadstring in most published places, so expose ours when the
+// closure/global API is available. Returns the error object on compile failure
+// (standard Luau behaviour: loadstring returns nil, err).
+int zaka_loadstring(lua_State* L) {
+    size_t len = 0;
+    const char* src = luau.lua_tolstring ? luau.lua_tolstring(L, 1, &len) : nullptr;
+    if (!src) {
+        if (luau.lua_pushnil) luau.lua_pushnil(L);
+        return luau.lua_pushnil ? 1 : 0;
+    }
+    if (luau.luau_load(L, "@zaka_loadstring", src, len, 0) != 0) {
+        if (luau.lua_pushnil && luau.lua_pushvalue) {
+            luau.lua_pushnil(L);        // f = nil
+            luau.lua_pushvalue(L, -2);  // err = message from luau_load
+            return 2;
+        }
+        return 1;
+    }
+    return 1;      // compiled chunk
+}
+
 // getgenv() -> shared table scripts use to talk to each other.
 int zaka_getgenv(lua_State* L) {
     luau.lua_getglobal(L, "__zaka_genv");
@@ -123,6 +145,7 @@ std::string PopError(lua_State* L, const char* stage) {
 static void InstallImpl(lua_State* L) {
     SetGlobal(L, "print", zaka_print);
     SetGlobal(L, "warn", zaka_warn);
+    SetGlobal(L, "loadstring", zaka_loadstring);
     SetGlobal(L, "getgenv", zaka_getgenv);
     g_captures.store(true);
 }
