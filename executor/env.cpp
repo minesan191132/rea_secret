@@ -8,6 +8,7 @@
 #include <mutex>
 #include <string>
 
+#include "errline.h"
 #include "luau.h"
 #include "obf.h"
 
@@ -143,8 +144,9 @@ void SetGlobal(lua_State* L, const char* name, lua_CFunction fn) {
 }
 
 // Fallback path: no lua_getglobal / lua_pushvalue available, so the source is
-// compiled as one chunk that hands the body to task.spawn itself. Costs one
-// line offset in error messages but keeps yield semantics intact.
+// compiled as one chunk that hands the body to task.spawn itself. That prepends
+// a line, so every location Luau reports would be +1 - PopError runs it through
+// errline::UnwrapLines to put it back (see executor/errline.h).
 std::string WrapForSpawn(const std::string& src) {
     std::string out;
     out.reserve(src.size() + 48);
@@ -154,13 +156,23 @@ std::string WrapForSpawn(const std::string& src) {
     return out;
 }
 
-std::string PopError(lua_State* L, const char* stage) {
+// Pops the error object and formats it. `wrapped` says the source handed to
+// luau_load was the fallback spawn wrapper, whose leading
+// "task.spawn(function()\n" line makes every location one too high - the line
+// is put back *before* the "[stage] " prefix goes on, while the message still
+// starts with Luau's own "<chunk>:<line>:" location.
+std::string PopError(lua_State* L, const char* stage, const std::string& chunkname = std::string(),
+                     bool wrapped = false) {
     std::string msg;
     if (luau.lua_tolstring) {
         size_t len = 0;
         if (const char* s = luau.lua_tolstring(L, -1, &len)) msg.assign(s, len);
     }
-    if (msg.empty()) msg = "unknown error";
+    if (msg.empty()) {
+        msg = "unknown error";
+    } else if (wrapped) {
+        msg = errline::UnwrapLines(chunkname, msg);
+    }
     return std::string("[") + stage + "] " + msg;
 }
 
@@ -203,9 +215,13 @@ bool Execute(lua_State* L, const std::string& src, const std::string& chunkname)
     const bool spawnPath = luau.SpawnReady();
     const std::string code = spawnPath ? src : WrapForSpawn(src);
     const int base = luau.lua_gettop ? luau.lua_gettop(L) : 0;
+    // `wrapped` = the source handed to luau_load is WrapForSpawn(src), so its
+    // line numbers need the correction in PopError.
+    const bool wrapped = !spawnPath;
 
     if (luau.luau_load(L, chunkname.c_str(), code.data(), code.size(), 0) != 0) {
-        SetError(PopError(L, "compile") + " (" + chunkname + ")");
+        SetError(PopError(L, "compile", chunkname, wrapped) + " (" +
+                 errline::DisplayName(chunkname) + ")");
         if (luau.lua_settop) luau.lua_settop(L, base);
         return false;
     }
@@ -230,7 +246,8 @@ bool Execute(lua_State* L, const std::string& src, const std::string& chunkname)
     }
 
     if (rc != LUA_OK) {
-        SetError(PopError(L, spawned ? "spawn" : "run") + " (" + chunkname + ")");
+        SetError(PopError(L, spawned ? "spawn" : "run", chunkname, wrapped) + " (" +
+                 errline::DisplayName(chunkname) + ")");
         if (luau.lua_settop) luau.lua_settop(L, base);
         return false;
     }

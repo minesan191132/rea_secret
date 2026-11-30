@@ -561,7 +561,7 @@ void CmdExec(const std::string& rawPath) {
         printf("  cannot open %s\n", rawPath.c_str());
         return;
     }
-    PushJob(path, src);
+    PushJob("@" + path, src);  // "@" = file chunk: errors name the path, not [string "..."]
     printf("  queued %s (%d bytes)\n", path.c_str(), static_cast<int>(src.size()));
     if (!g_state.load()) printf("  waiting for a game state before it can run\n");
 }
