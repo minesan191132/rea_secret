@@ -106,12 +106,18 @@ Cập nhật: 2026-11-30. Trạng thái tính theo commit `0c9ec4f` (source đã
     thúc sạch không treo; `drstandalone.cpp` chạy cùng ca trong tiến trình
     bình thường cũng PASS.
 
-- [ ] **Phủ nốt các index nội bộ của loader.**
-  - `injector/main.cpp::UnlinkModule` mới chỉ tháo 3 danh sách trong LDR entry.
-    `LdrpHashTable` và AVL `LdrpModuleBaseAddressIndex` /
-    `LdrpModuleNameIndex` (tuỳ build Windows) vẫn giữ entry.
-  - Xong khi: hoặc xoá nốt các index đó theo phiên bản Windows, hoặc dùng
-    hoàn toàn manual map (khi P0-1 đã xong) và bỏ đường LoadLibrary.
+- [x] **Phủ nốt các index nội bộ của loader.** — xong (commit P1-4), theo phương
+  án thứ hai của mục này: bỏ hẳn đường `LoadLibrary`.
+  - `injector/main.cpp`: gỡ `createthread` / `ntcreatethread` / `hijack`,
+    `UnlinkModule`, `WaitForModule`, `RemoteLoadLibraryW` và cờ `--no-hide`
+    (~300 dòng). Manual map **là con đường duy nhất**: nó không tạo LDR entry
+    bao giờ nên `LdrpHashTable` và AVL `LdrpModuleBaseAddressIndex` /
+    `LdrpModuleNameIndex` không có gì để giữ.
+  - `--method` chỉ nhận `auto`/`manualmap` (tên cũ bị từ chối kèm giải
+    thích), map thất bại dừng exit 8 — không còn fallback ngầm.
+  - Phương án thứ nhất (xoá index theo từng bản Windows) không làm: chúng là
+    cấu trúc nội bộ không ghi tài liệu, offset theo build, lỗi sai là crash
+    ntdll.
 
 - [x] **Sửa hành vi `--method manualmap` khi map thất bại.** — xong (commit P0-1).
   - `main.cpp`: `--method manualmap` thất bại → in lỗi và **dừng** với exit 8,
@@ -133,13 +139,33 @@ Cập nhật: 2026-11-30. Trạng thái tính theo commit `0c9ec4f` (source đã
 - [ ] **UI ImGui** thay console (thêm font, renderer, input channel riêng).
 - [ ] **Lớp kernel cho Hyperion/Byfrion**: driver đã ký hoặc BYOVD, IOCTL
       contract, vô hiệu callback theo từng build; hiện repo chỉ có phần user-mode.
-- [ ] **Sửa lệch số dòng** ở fallback mode do bọc source thêm 1 dòng
-      (`executor/env.cpp::Execute`).
-- [ ] **CI**: build MinGW + MSVC/CMake trên mỗi push, chạy smoke test host giả.
+- [x] **Sửa lệch số dòng** ở fallback mode do bọc source thêm 1 dòng
+      (`executor/env.cpp::Execute`). — xong (commit P2-a)
+  - `executor/errline.h::UnwrapLines`: tìm location đầu tiên
+    `<chunk đã render>:<số dòng>:` trong thông báo lỗi của Luau, trừ 1 (clamp
+    ở 1), chạy trước khi gắn tiền tố `[compile]`/`[run]` — chỉ khi code thực
+    sự bị bọc (`!SpawnReady()`), không đụng tới message không có location.
+  - `dllmain.cpp::CmdExec` đổi chunkname từ tên trần sang `@đường_dẫn` để lỗi
+    hiện `C:\...\a.lua:10:` thay vì `[string "C:\...\a.lua"]:10:`.
+  - Xong khi: `python tests/test_lineoffset.py` PASS (assert cả render chunk
+    id, hiệu dòng, và các case không được phép sửa).
+- [x] **CI**: build MinGW + MSVC/CMake trên mỗi push, chạy smoke test host giả.
+  — xong (commit P2-a), `.github/workflows/ci.yml`:
+  - job `mingw` (chủ lực): MSYS2 UCRT64 → `build.bat`, rồi chạy đủ 5 test
+    (`test_manualmap`, `test_file_channel`, `test_strings`, `test_hook_stealth`,
+    `test_lineoffset`) — tức là build + smoke test host giả trên mỗi push/PR.
+  - job `cmake`: cấu hình `CMakeLists.txt` bằng Ninja/MinGW và build trọn —
+    giữ CMakeLists không trôi khỏi `build.bat` (đã bổ sung `drhook.cpp` và
+    `-municode` cho MinGW). Đã chạy thử locally: 14/14 target xong.
+  - job `msvc` (`continue-on-error: true`): MSVC + CMake theo đúng chữ mục này.
+    Đánh dấu *advisory* vì chưa từng build được mã nguồn này bằng MSVC ở đây
+    (máy dev không có `cl`) — chạy một lần trên Actions xong thì bỏ cờ đó.
 
 ## Ghi chú trạng thái
 
 Đã xong và kiểm chứng: runtime `sigs.ini` (`?`/`??`, RVA, `@key+0x...`), scan
-đa luồng, bind 22 API, dual-path `Execute`, queue/autoexec, 3 cách inject dựa
-trên `LoadLibraryW`, PEB unlink 3 list, scrub pathRemote trước khi free, build
-MinGW sạch.
+đa luồng, bind 22 API, dual-path `Execute`, queue/autoexec, inject bằng manual
+map (con đường duy nhất — P1-4 gỡ 3 cách `LoadLibraryW` + PEB unlink), scrub
+pathRemote trước khi free, hook bằng thanh ghi gỡ lỗi (byte không đổi),
+hiệu đúng số dòng báo lỗi ở fallback mode, CI chạy đủ test, build MinGW
+sạch.

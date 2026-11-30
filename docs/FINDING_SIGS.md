@@ -145,13 +145,13 @@ Có dòng `attached` là state sống → `exec` được.
 
 Client PC có Hyperion (Byfron) chặn inject ở tầng kernel: hook
 `NtCreateThreadEx` / `NtMapViewOfSection`, quét PEB/PE header, kiểm tra page
-guard. Injector trong repo có 3 cách (`createthread`, `ntcreatethread`,
-`hijack`) để chạy được trên client không có Hyperion hoặc trên Studio; với
-client hiện tại vẫn cần:
+guard. Injector trong repo chỉ còn manual map (P1-4 gỡ 3 cách `LoadLibrary`)
+và chạy được trên client chưa có Hyperion hoặc trên Studio; với client hiện
+tại vẫn cần:
 
 - driver đã ký (hoặc vulnerable driver để map) để vô hiệu callback của
   Hyperion, **hoặc**
 - patch client trước khi Hyperion init (entry point / TLS callback),
 
-rồi mới `LoadLibrary` / manual map DLL. Phần đó là project riêng (driver +
+rồi mới map DLL vào. Phần đó là project riêng (driver +
 ioctl), không nằm trong repo này.

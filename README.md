@@ -31,7 +31,7 @@ zaka-executor/
 | Chỉ resolve 2 hàm | `env::Install` gọi con trỏ NULL → crash | resolve 22 entry point, thiếu cái nào báo cái đó |
 | Không có state API | không chạy được gì | chế độ fallback: chỉ cần `luau_load` + `lua_pcall` |
 | Quét signature | quét tuần tự từng byte | `memchr` + chia luồng, module 300MB vẫn < 1s |
-| Inject | chỉ `CreateRemoteThread` | manual map (mặc định), rồi `NtCreateThreadEx`, thread hijack |
+| Inject | chỉ `CreateRemoteThread` | manual map — không LDR entry, không cần unlink gì thêm |
 | Console | 3 lệnh | `sigs`, `sigs reload`, `scripts`, `autoexec`, `queue`, `cancel`, `state`… |
 | Autoexec | không có | `scripts\autoexec\*.lua` + `%LOCALAPPDATA%\Zaka\autoexec\*.lua` |
 
@@ -39,8 +39,8 @@ zaka-executor/
 
 | Bước | Việc gì | Lý do |
 |---|---|---|
-| 1 | manual map → `CreateRemoteThread` → `NtCreateThreadEx` → hijack | manual map không tạo LDR entry, không bắn load-image callback; các cách sau là dự phòng |
-| 2 | PEB unlink (LoadLibrary) / xoá PE header (manual map) | module không hiện trong danh sách module, không bị nhận diện bởi quét MZ/PE |
+| 1 | manual map (con đường duy nhất) | không tạo LDR entry, không bắn load-image callback — không có mục nào trong `LdrpHashTable`/AVL của ntdll cần xoá sau đó |
+| 2 | xoá chữ ký `MZ`/`PE` của PE header | module không bị nhận diện bởi quét MZ/PE; header page để read-only, `e_lfanew` + section table giữ nguyên cho CRT/loader walk |
 | 3 | hook `luau_load` | nơi **duy nhất** lấy được `lua_State*` còn sống, không cần `getglobalstate` |
 | 4 | hook `TaskScheduler::step` | Luau **không** thread-safe: script chỉ được chạy trên thread game |
 | 5 | `luau_load` → `task.spawn(chunk)` | scheduler của game quản lý thread ⇒ `task.wait/delay/spawn` chạy đúng |
@@ -124,8 +124,7 @@ Cách dò từng pattern: `docs/FINDING_SIGS.md`.
 ```bat
 :: chạy Roblox trước, vào một game bất kỳ
 zaka-injector.exe build\executor.dll
-zaka-injector.exe build\executor.dll --pid 1234 --method manualmap
-zaka-injector.exe build\executor.dll --pid 1234 --method hijack
+zaka-injector.exe build\executor.dll --pid 1234
 zaka-injector.exe build\executor.dll --list
 ```
 
@@ -156,22 +155,23 @@ hoặc `%LOCALAPPDATA%\Zaka\autoexec\`. Gõ `autoexec` để chạy lại bằng
 ## Injector
 
 ```
-zaka-injector.exe <dll> [target.exe] [--pid N] [--method auto|manualmap|createthread|ntcreatethread|hijack]
-                          [--timeout S] [--delay MS] [--no-hide] [--list]
+zaka-injector.exe <dll> [target.exe] [--pid N] [--method auto|manualmap]
+                          [--timeout S] [--delay MS] [--list]
 ```
 
-`auto` thử `manualmap` trước (ánh xạ PE tay, resolve import/reloc/TLS, gọi
-`DllMain`, rồi xoá header — không có LDR entry, không bắn load-image notify),
-rồi mới tới `createthread` → `ntcreatethread` → `hijack`. Injector viết đường
-dẫn DLL đã mã hoá vào `%LOCALAPPDATA%\Zaka\z.cfg` để DLL vẫn tìm được `sigs.ini`
-khi không có LDR entry, và tạo `%LOCALAPPDATA%\Zaka\z.ini` nếu chưa có.
+Inject bằng **manual map**: ánh xạ PE tay, resolve import/reloc/TLS, gọi
+`DllMain`, rồi xoá header — không có LDR entry, không bắn load-image notify,
+nên cũng không còn gì để unlink (mảng `LdrpHashTable`/AVL của ntdll chỉ tồn
+tại với ảnh `LoadLibrary`). Injector viết đường dẫn DLL đã mã hoá vào
+`%LOCALAPPDATA%\Zaka\z.cfg` để DLL vẫn tìm được `sigs.ini` khi không có LDR
+entry, và tạo `%LOCALAPPDATA%\Zaka\z.ini` nếu chưa có (trong đó `hook=dr` chọn
+hook bằng thanh ghi gỡ lỗi).
 
-`--no-hide` giữ lại PEB list khi dùng các phương thức `LoadLibrary`.
-
-`hijack` chọn thread đang chạy code người dùng (RIP nằm ngoài `ntdll` /
-`win32u` / `kernel32` / `kernelbase`) rồi chạy một stub nhỏ gọi `LoadLibraryW`
-và khôi phục thread bằng `NtContinue`. Nếu mọi thread đều đang nằm trong syscall
-chờ, hãy dùng `--method ntcreatethread`.
+Các phương thức cũ `createthread` / `ntcreatethread` / `hijack` và cờ
+`--no-hide` đã bị gỡ (ROADMAP P1-4): chúng tạo LDR entry rồi mới xoá 3 list
+PEB, phần `LdrpHashTable` + AVL vẫn giữ — và xoá được chúng thì phải theo
+từng bản Windows. `--method` còn nhận `auto`/`manualmap` cho tương thích,
+tên phương thức cũ bị từ chối rõ ràng, map thất bại dừng luôn exit 8.
 
 ## Hyperion (Byfron)
 
@@ -202,7 +202,6 @@ Phạm vi script và game chạy được: `docs/SCRIPTS_AND_GAMES.md`.
 - `loadstring` do zaka cài khi `EnvReady`; loader bên ngoài (ScriptBlox,
   Luarmor...) vẫn cần identity/hook API nên thường dừng ở bước sau đó.
   Dùng `scripts/test_luarmor.lua` để thấy bước dừng cụ thể.
-- Ở fallback mode, số dòng báo lỗi lệch 1 (source bị bọc thêm 1 dòng).
 
 ## Ghi chú
 

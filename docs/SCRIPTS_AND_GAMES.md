@@ -53,7 +53,7 @@ Script dùng các hàm trên sẽ **không chạy**, kể cả khi game và sign
 | Môi trường | Tình trạng |
 |---|---|
 | Roblox Studio | tốt nhất để dev/test hook và script |
-| Client trước Hyperion | inject được bằng `createthread` / `ntcreatethread` / `hijack` |
+| Client trước Hyperion | inject được bằng manual map (phương thức duy nhất của injector) |
 | Client hiện tại (Hyperion/Byfron) | `OpenProcess`/`CreateRemoteThread`/`LoadLibrary` bị chặn; cần lớp kernel riêng. Xem `README.md` và ROADMAP P2 |
 | Mọi place/PlaceId | không bị giới hạn bởi executor; chỉ cần script đúng remote của place đó |
 
@@ -78,8 +78,9 @@ zaka> scripts
   compile / loader chạy) thay vì chạy payload mù. URL mẫu là loader Luarmor
   từ ScriptBlox; file chỉ tải source và gọi trong `pcall` để quan sát lỗi.
 - Lỗi biên dịch/chạy hiện ở console của process game (`env::LastError`).
-  Ở fallback mode (thiếu stack API), số dòng báo lỗi lệch 1 dòng do source bị
-  bọc thêm `task.spawn(function() ... end)`.
+  Ở fallback mode (thiếu stack API) source vẫn bị bọc thêm
+  `task.spawn(function() ... end)`, nhưng dòng báo lỗi đã được hiệu về đúng
+  dòng gốc của script (`executor/errline.h`).
 
 ## Tiêu chí để nói một script "được hỗ trợ"
 
