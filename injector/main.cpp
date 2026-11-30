@@ -483,7 +483,10 @@ void WriteBootstrap(const std::wstring& dllPath) {
         "; zaka runtime config\n"
         "console=0\n"
         "log=z.log\n"
-        "cmd=z.cmd\n";
+        "cmd=z.cmd\n"
+        "; dr = debug-register hooks (target bytes stay as on disk)\n"
+        "; minhook = classic inline hook\n"
+        "hook=dr\n";
     HANDLE g = CreateFileA(ini.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW,
                            FILE_ATTRIBUTE_NORMAL, nullptr);
     if (g != INVALID_HANDLE_VALUE) {

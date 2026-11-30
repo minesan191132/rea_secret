@@ -417,7 +417,10 @@ Result Map(HANDLE process, const std::wstring& path) {
     result.headerErased = false;
     if (VirtualProtectEx(process, reinterpret_cast<LPVOID>(remote), headersSize,
                          PAGE_READWRITE, &old)) {
-        unsigned char zero[64]{};
+        // Only the 2 bytes of e_magic: the DOS header is 0x40 bytes long and
+        // e_lfanew lives at 0x3C, so wiping more than 2 bytes would destroy
+        // the very offset the comment above promises to leave intact.
+        unsigned char zero[2]{};
         const bool dosCleared = WriteRemote(process, remote, zero, sizeof(zero));
         const size_t ntOff = RvaToOffset(image, dos->e_lfanew);
         bool sigCleared = false;

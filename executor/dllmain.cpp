@@ -23,6 +23,7 @@
 #include <vector>
 
 #include "MinHook.h"
+#include "drhook.h"
 #include "env.h"
 #include "luau.h"
 #include "obf.h"
@@ -48,6 +49,9 @@ std::atomic<bool>       g_resolved{false};
 bool g_hookLoad = false;
 bool g_hookStep = false;
 bool g_mhInit = false;
+// Set when the debug-register engine was unavailable and an inline hook had
+// to be used instead (reported by `state`).
+bool g_inlineFallback = false;
 bool g_retryRunning = false;
 
 using LuauLoadFn = int (*)(lua_State*, const char*, const char*, size_t, int);
@@ -148,6 +152,9 @@ std::string Trim(const std::string& s);  // defined with the command loop
 //                 commands on stdin
 //     log=z.log   log file, relative names resolve to the Zaka directory
 //     cmd=z.cmd   command file, only read when console=0
+//     hook=dr     hook engine: `dr` = hardware debug registers (target bytes
+//                 stay byte for byte what the file says), `minhook` = the
+//                 classic inline hook, kept as the fallback
 //
 // Without a z.ini the DLL never *creates* a window on its own: it uses the
 // console the host process already has, and when there is none it falls back
@@ -156,6 +163,7 @@ struct Channel {
     bool fileMode = false;
     std::string logPath;
     std::string cmdPath;
+    std::string hookEngine = "dr";
 };
 
 Channel g_channel;
@@ -213,6 +221,11 @@ Channel LoadChannel() {
             ch.logPath = ResolveChannelPath(dir, value);
         } else if (key == "cmd") {
             ch.cmdPath = ResolveChannelPath(dir, value);
+        } else if (key == "hook") {
+            ch.hookEngine =
+                (value == "minhook" || value == "inline" || value == "mh")
+                    ? "minhook"
+                    : "dr";
         }
     }
     if (ch.fileMode && (ch.logPath.empty() || ch.cmdPath.empty())) ch.fileMode = false;
@@ -364,18 +377,52 @@ void HookStep(void* scheduler, const void* tag, double dt, double now) {
 
 // ---------------------------------------------------------------- attach ----
 
+// ---------------------------------------------------------------- engine ----
+
+// Which hook engine the config picked (z.ini: hook=dr|minhook).
+bool UseDrHook() { return g_channel.hookEngine != "minhook"; }
+
+bool InitMinHook() {
+    if (g_mhInit) return true;
+    const MH_STATUS st = MH_Initialize();
+    if (st != MH_OK && st != MH_ERROR_ALREADY_INITIALIZED) {
+        Log("  hook engine init failed (%d)", static_cast<int>(st));
+        return false;
+    }
+    g_mhInit = true;
+    return true;
+}
+
+// Installs one hook through whichever engine the config asks for:
+//
+//   hook=dr        hardware debug registers + a vectored handler: the target's
+//                  bytes are never rewritten, so the mapped image keeps
+//                  matching the file on disk byte for byte (the P1 "giấu vùng
+//                  hook inline" item in docs/ROADMAP.md)
+//   hook=minhook   the classic 5-byte jump into a trampoline
+//
+// `*original` ends up being the address that runs the real function: MinHook's
+// trampoline, or - with debug registers - the target itself, since nothing in
+// it was overwritten. If the register engine cannot start, this falls back to
+// the inline hook rather than leaving the function unhooked.
+bool InstallHook(void* target, void* detour, void** original) {
+    if (!target || !detour || !original) return false;
+    if (UseDrHook()) {
+        if (drhook::Install() && drhook::Add(target, detour)) {
+            *original = target;
+            return true;
+        }
+        g_inlineFallback = true;
+        Log("  [!] debug-register hooks unavailable, using inline hooks");
+    }
+    if (!InitMinHook()) return false;
+    return MH_CreateHook(target, detour, original) == MH_OK &&
+           MH_EnableHook(target) == MH_OK;
+}
+
 // Idempotent: resolves signatures (once) and installs the two hooks (once).
 bool TryAttach(bool quiet) {
     std::lock_guard<std::mutex> lock(g_attachMutex);
-
-    if (!g_mhInit) {
-        MH_STATUS st = MH_Initialize();
-        if (st != MH_OK && st != MH_ERROR_ALREADY_INITIALIZED) {
-            if (!quiet) Log("  hook engine init failed (%d)", static_cast<int>(st));
-            return false;
-        }
-        g_mhInit = true;
-    }
 
     rbx::ModuleInfo mod;
     if (!rbx::FindModule(mod)) {
@@ -398,23 +445,22 @@ bool TryAttach(bool quiet) {
 
     bool ok = g_hookLoad;
     if (!g_hookLoad && rbx::g_luauLoad) {
-        if (MH_CreateHook(reinterpret_cast<LPVOID>(rbx::g_luauLoad),
-                          reinterpret_cast<LPVOID>(&HookLuauLoad),
-                          reinterpret_cast<LPVOID*>(&g_origLoad)) == MH_OK &&
-            MH_EnableHook(reinterpret_cast<LPVOID>(rbx::g_luauLoad)) == MH_OK) {
+        if (InstallHook(reinterpret_cast<void*>(rbx::g_luauLoad),
+                        reinterpret_cast<void*>(&HookLuauLoad),
+                        reinterpret_cast<void**>(&g_origLoad))) {
             g_hookLoad = true;
             ok = true;
-            if (!quiet) Log("  luau_load hook installed @ %p",
-                            reinterpret_cast<void*>(rbx::g_luauLoad));
+            if (!quiet) Log("  luau_load hook installed @ %p (%s)",
+                            reinterpret_cast<void*>(rbx::g_luauLoad),
+                            g_inlineFallback ? "inline" : "dr");
         } else if (!quiet) {
             Log("  [!] luau_load hook failed - state will never be captured");
         }
     }
     if (!g_hookStep && rbx::g_taskStep) {
-        if (MH_CreateHook(reinterpret_cast<LPVOID>(rbx::g_taskStep),
-                          reinterpret_cast<LPVOID>(&HookStep),
-                          reinterpret_cast<LPVOID*>(&g_origStep)) == MH_OK &&
-            MH_EnableHook(reinterpret_cast<LPVOID>(rbx::g_taskStep)) == MH_OK) {
+        if (InstallHook(reinterpret_cast<void*>(rbx::g_taskStep),
+                        reinterpret_cast<void*>(&HookStep),
+                        reinterpret_cast<void**>(&g_origStep))) {
             g_hookStep = true;
             if (!quiet) Log("  task-step hook installed @ %p",
                             reinterpret_cast<void*>(rbx::g_taskStep));
@@ -467,6 +513,12 @@ void CmdState() {
                                  : "game log (fallback mode)");
     printf("  hooks      : luau_load %s, task_step %s\n", g_hookLoad ? "on" : "off",
            g_hookStep ? "on" : "off");
+    const char* engine = "minhook (5-byte jump, target bytes patched)";
+    if (UseDrHook() && !g_inlineFallback) {
+        engine = "debug registers (target bytes untouched)";
+    }
+    printf("  engine     : %s%s\n", engine,
+           (g_hookLoad || g_hookStep) ? "" : " (no hook yet)");
     printf("  api        : %d resolved, %d missing\n", luau.ResolvedCount(),
            luau.MissingCount());
     printf("  queued     : %d\n", static_cast<int>(QueueSize()));
@@ -490,10 +542,9 @@ void CmdSigsReload() {
     g_resolved.store(rbx::Resolve(mod, true));
     if (g_hookLoad && !g_hookStep && rbx::g_taskStep) {
         // A task_step pattern may have appeared with the new file.
-        if (MH_CreateHook(reinterpret_cast<LPVOID>(rbx::g_taskStep),
-                          reinterpret_cast<LPVOID>(&HookStep),
-                          reinterpret_cast<LPVOID*>(&g_origStep)) == MH_OK &&
-            MH_EnableHook(reinterpret_cast<LPVOID>(rbx::g_taskStep)) == MH_OK) {
+        if (InstallHook(reinterpret_cast<void*>(rbx::g_taskStep),
+                        reinterpret_cast<void*>(&HookStep),
+                        reinterpret_cast<void**>(&g_origStep))) {
             g_hookStep = true;
             printf("  task-step hook installed\n");
         }

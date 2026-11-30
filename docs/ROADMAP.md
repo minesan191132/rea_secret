@@ -82,12 +82,29 @@ Cập nhật: 2026-11-30. Trạng thái tính theo commit `0c9ec4f` (source đã
     không có export directory, và DLL vẫn tự dựng lại được banner + help lúc
     chạy (inject vào host rồi đọc stdout).
 
-- [ ] **Giấu vùng hook inline.**
-  - MinHook sửa prologue của `luau_load`/`task_step`; integrity scan so sánh
-    byte với bản gốc sẽ thấy. Cần thay bằng cơ chế không sửa code thường trực
-    (patch gián tiếp / hook theo build), hoặc khôi phục trước chu kỳ quét đã biết.
-  - Xong khi: transacted scan lấy `luau_load`/`task_step` từ module so khớp
-    với file ảnh gốc mà không phát hiện khác biệt.
+- [x] **Giấu vùng hook inline.** — xong (commit P1-3).
+  - Thay MinHook bằng hook **thanh ghi gỡ lỗi (DR0–DR3) + vectored handler**
+    (`executor/drhook.{h,cpp}`, engine mặc định `hook=dr` trong `z.ini`,
+    `hook=minhook` giữ làm fallback khi engine này không khởi động được):
+    prologue của `luau_load`/`task_step` **không bị ghi đè** — byte trong RAM
+    khớp byte trên đĩa từng chữ một, không có 5-byte jump, không trampoline
+    (detour gọi thẳng target vì chữ lệnh gốc còn nguyên).
+  - Ba đo thực nghiệm ghi trong comment của `drhook.cpp`: breakpoint thực thi
+    phải gạt bit mask trong `Dr7` nếu không sẽ bắn lại vô hạn; thread **không**
+    kế thừa DR khi tạo mới → cần sweeper treo từng thread, `Get/SetThreadContext`
+    (kể cả trên chính thread hiện tại) hoạt động.
+  - Hai lỗi được acceptance test bắt và đã sửa: handler trước đây **OR** nibble
+    "slot cuối" vào giá trị cũ (0x100|0x200 = 0x302 → đọc nhầm slot 3 → detour
+    không re-arm → thread chết sau vài lần gọi), và test probe trước đây để
+    GCC tối ưu biến đếm vòng sang thanh volatile vì thấy thân hàm target
+    (phá huỷ bởi redirect) → mọi target giờ là `noipa`.
+  - `manualmap.cpp` chỉ xoa 2 byte `MZ` (trước đó ghi 64 byte = xoá luôn
+    `e_lfanew` tại 0x3C, mâu thuẫn với chính comment của nó).
+  - Xong khi: `python tests/test_hook_stealth.py` PASS — map hookprobe vào host,
+    hook 2 hàm rồi đối chiếu 64 byte RAM với file (khớp tuyệt đối), 420/420
+    lượt gọi đi qua detour, thread sinh sau khi hook vẫn bị hook, process kết
+    thúc sạch không treo; `drstandalone.cpp` chạy cùng ca trong tiến trình
+    bình thường cũng PASS.
 
 - [ ] **Phủ nốt các index nội bộ của loader.**
   - `injector/main.cpp::UnlinkModule` mới chỉ tháo 3 danh sách trong LDR entry.
@@ -101,12 +118,13 @@ Cập nhật: 2026-11-30. Trạng thái tính theo commit `0c9ec4f` (source đã
     không rơi xuống `LoadLibraryW` nữa; có thêm `ModulePresent()` + đối chiếu
     MZ/PE sau khi map để báo đúng trạng thái.
 
-- [x] **Ghi đè/Patch PE header an toàn hơn.** — xong (commit P0-1).
-  - Sau init: chỉ xoá chữ ký `MZ` (đầu image) và `PE\0\0` sau `e_lfanew`,
-    **giữ nguyên** `e_lfanew` + section table (các walker của CRT/loader đọc
-    chúng lúc runtime), page header để `PAGE_READONLY`, rồi **đọc lại** để xác
-    nhận (`Result::headerErased`, injector in ra). Unwind info đăng ký riêng
-    bằng `RtlAddFunctionTable` thay vì phụ thuộc LDR entry.
+- [x] **Ghi đè/Patch PE header an toàn hơn.** — xong (commit P0-1; sửa thêm P1-3).
+  - Sau init: chỉ xoá chữ ký `MZ` (đầu image, **đúng 2 byte** — bản cũ ghi
+    64 byte vô tình xoá luôn `e_lfanew` tại offset 0x3C) và `PE\0\0` sau
+    `e_lfanew`, **giữ nguyên** `e_lfanew` + section table (các walker của
+    CRT/loader đọc chúng lúc runtime), page header để `PAGE_READONLY`, rồi
+    **đọc lại** để xác nhận (`Result::headerErased`, injector in ra). Unwind
+    info đăng ký riêng bằng `RtlAddFunctionTable` thay vì phụ thuộc LDR entry.
 
 ## P2 — mở rộng năng lực
 

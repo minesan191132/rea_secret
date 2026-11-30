@@ -18,6 +18,7 @@ rem every mangled name plus the image's own file name into the export table.
 g++ -O2 -shared -static -static-libgcc -static-libstdc++ -s -Wl,--exclude-all-symbols ^
     -Ivendor\minhook\include -Iexecutor ^
     executor\dllmain.cpp executor\env.cpp executor\rbx.cpp executor\sigs.cpp ^
+    executor\drhook.cpp ^
     obj\buffer.o obj\hook.o obj\trampoline.o obj\hde64.o ^
     -o build\executor.dll -lpsapi || goto :err
 
