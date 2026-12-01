@@ -224,6 +224,40 @@ Cập nhật: 2026-12-01. Trạng thái tính theo commit `0c9ec4f` (source đã
     Đánh dấu *advisory* vì chưa từng build được mã nguồn này bằng MSVC ở đây
     (máy dev không có `cl`) — chạy một lần trên Actions xong thì bỏ cờ đó.
 
+## P3 — Launcher GUI (Tauri 2 + React)
+
+- [x] **Launcher GUI** — `launcher/` (Tauri 2.13 + React + Vite + TypeScript).
+  - **Inject tab**: process list có filter, chọn click, DLL/injector/driver path
+    fields (file browser), method dropdown (auto/manualmap), kernel toggle,
+    inject button disabled khi chưa chọn process, status output.
+  - **Script tab**: textarea full-height, F5/Ctrl+Enter gửi script vào `z.cmd`
+    (file channel), Tab → 2 spaces.
+  - **AutoExec tab**: list/edit/delete `.lua` trong `%LOCALAPPDATA%\Zaka\autoexec\`,
+    inline editor Ctrl+S, Open folder, alphabetical load order on attach.
+  - **Settings tab**: đọc/ghi `z.ini` — console toggle, hook engine selector
+    (DR/MinHook), autoexec path, log/cmd paths.
+  - **Log tab**: auto-refresh 1s, tail selector (100/200/500/all), clear view.
+  - Rust backend: 10 commands — `list_processes`, `inject`, `read_config`,
+    `write_config`, `send_script`, `read_log`, `list_autoexec`, `read_autoexec`,
+    `save_autoexec`, `delete_autoexec`, `open_autoexec_dir`.
+  - `inject` command: DLL là positional argv[1], `--pid`, `--method`,
+    `--kernel`, `--driver` — khớp đúng CLI của `zaka-injector.exe`.
+  - Relative path resolution cho `log=z.log` / `cmd=z.cmd` trong `z.ini`.
+  - Theme tối purple/black nhất quán với in-game overlay.
+  - Build: `cd launcher && npm run tauri build -- --no-bundle`
+    → `launcher/src-tauri/target/release/launcher.exe`
+
+- [x] **UAC manifest cho injector** — `injector/zaka-injector.{manifest,rc}`.
+  - `requireAdministrator` embedded, Windows 10/11 compatibility declaration.
+  - `build.bat` thêm `windres` step trước khi link; `CMakeLists.txt` thêm `.rc`
+    vào target sources (MinGW dùng windres tự động, MSVC dùng rc.exe).
+  - Verified: `mt.exe` xác nhận `requestedExecutionLevel=requireAdministrator`
+    trong binary sau build.
+
+- [x] **Deploy script** — `deploy.bat` copy 3 artifact vào `dist\`:
+  `launcher.exe`, `zaka-injector.exe`, `executor.dll` + `sigs.example.ini`,
+  in checklist Defender exclusion + sigs.ini + run as admin.
+
 ## Ghi chú trạng thái
 
 Đã xong và kiểm chứng: runtime `sigs.ini` (`?`/`??`, RVA, `@key+0x...`), scan
@@ -233,4 +267,6 @@ pathRemote trước khi free, hook bằng thanh ghi gỡ lỗi (byte không đ�
 hiệu đúng số dòng báo lỗi ở fallback mode, CI chạy đủ test, build MinGW
 sạch, **ImGui overlay** (D3D11 Present hook, editor/console/status tabs, INSERT
 toggle), **BYOVD kernel layer** (iqvw64e.sys, physical R/W, page-table walk,
-callback neutralisation cho Hyperion/Byfron, `--kernel` flag trong injector).
+callback neutralisation cho Hyperion/Byfron, `--kernel` flag trong injector),
+**Launcher GUI** (Tauri 2 + React, 5 tab: Inject/Script/AutoExec/Settings/Log,
+UAC manifest trên injector, deploy.bat).

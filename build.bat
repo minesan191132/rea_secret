@@ -38,8 +38,9 @@ echo [9/10] kdutil.o
 g++ -O2 -Idriver -c driver\kdutil.cpp -o obj\kdutil.o || goto :err
 
 echo [10/10] zaka-injector.exe
+windres injector/zaka-injector.rc -O coff -o obj/injector_manifest.o || goto :err
 g++ -O2 -municode -static -o build\zaka-injector.exe ^
-    injector\main.cpp injector\manualmap.cpp obj\kdutil.o ^
+    injector\main.cpp injector\manualmap.cpp obj\kdutil.o obj\injector_manifest.o ^
     -lntdll || goto :err
 
 echo.

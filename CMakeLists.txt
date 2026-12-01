@@ -56,7 +56,7 @@ if (MSVC)
 endif()
 
 # injector.exe
-add_executable(zaka-injector injector/main.cpp injector/manualmap.cpp)
+add_executable(zaka-injector injector/main.cpp injector/manualmap.cpp injector/zaka-injector.rc)
 target_link_libraries(zaka-injector PRIVATE kdutil psapi ntdll)
 if (MSVC)
     target_compile_options(zaka-injector PRIVATE /MT)
