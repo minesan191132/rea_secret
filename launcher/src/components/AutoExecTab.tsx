@@ -210,8 +210,8 @@ export default function AutoExecTab() {
       </div>
 
       <div style={{ fontSize: 11, color: "var(--muted)", lineHeight: 1.7 }}>
-        Scripts in this folder run once per attach, in alphabetical order.<br />
-        DLL-side folder: <code style={{ color: "var(--text)" }}>&lt;executor_dir&gt;\scripts\autoexec\</code>
+        Hỗ trợ <code style={{ color: "var(--text)" }}>.lua</code> và <code style={{ color: "var(--text)" }}>.txt</code> — chạy alphabetical khi attach.<br />
+        Có thể drop file trực tiếp vào thư mục qua <strong>Open folder</strong>.
       </div>
 
       {status && (

@@ -140,16 +140,22 @@ std::string ResolvePath(const std::string& in) {
     return in;
 }
 
-std::vector<std::string> ListLua(const std::string& dir) {
-    std::vector<std::string> out;
+static void GlobInto(const std::string& dir, const std::string& pat,
+                     std::vector<std::string>& out) {
     WIN32_FIND_DATAA fd{};
-    HANDLE h = FindFirstFileA((dir + "\\*.lua").c_str(), &fd);
-    if (h == INVALID_HANDLE_VALUE) return out;
+    HANDLE h = FindFirstFileA((dir + "\\" + pat).c_str(), &fd);
+    if (h == INVALID_HANDLE_VALUE) return;
     do {
-        if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
-        out.push_back(dir + "\\" + fd.cFileName);
+        if (!(fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY))
+            out.push_back(dir + "\\" + fd.cFileName);
     } while (FindNextFileA(h, &fd));
     FindClose(h);
+}
+
+std::vector<std::string> ListLua(const std::string& dir) {
+    std::vector<std::string> out;
+    GlobInto(dir, "*.lua", out);
+    GlobInto(dir, "*.txt", out);
     std::sort(out.begin(), out.end());
     return out;
 }

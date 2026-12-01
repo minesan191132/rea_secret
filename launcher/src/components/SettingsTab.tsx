@@ -1,132 +1,96 @@
 import { useState, useEffect } from "react";
-import { invoke } from "@tauri-apps/api/core";
 
-interface Config {
-  console: boolean;
-  hook: string;
-  autoexec: string;
-  log_path: string;
-  cmd_path: string;
+const PRESETS = [
+  { label: "Purple",  value: "#7c3aed" },
+  { label: "Blue",    value: "#2563eb" },
+  { label: "Cyan",    value: "#0891b2" },
+  { label: "Green",   value: "#16a34a" },
+  { label: "Rose",    value: "#e11d48" },
+  { label: "Orange",  value: "#ea580c" },
+];
+
+function applyAccent(color: string) {
+  const r = parseInt(color.slice(1, 3), 16);
+  const g = parseInt(color.slice(3, 5), 16);
+  const b = parseInt(color.slice(5, 7), 16);
+  const lighter = `#${[r, g, b].map(c => Math.min(255, c + 30).toString(16).padStart(2, "0")).join("")}`;
+  document.documentElement.style.setProperty("--accent", color);
+  document.documentElement.style.setProperty("--accent-h", lighter);
+  document.documentElement.style.setProperty("--accent-bg", `rgba(${r},${g},${b},.12)`);
 }
 
 export default function SettingsTab() {
-  const [cfg, setCfg] = useState<Config>({
-    console: false,
-    hook: "dr",
-    autoexec: "",
-    log_path: "",
-    cmd_path: "",
-  });
-  const [status, setStatus] = useState<{ msg: string; kind: "idle" | "ok" | "err" }>({
-    msg: "",
-    kind: "idle",
-  });
+  const [accent, setAccent] = useState(() => localStorage.getItem("zaka-accent") ?? "#7c3aed");
 
-  useEffect(() => {
-    invoke<Config>("read_config").then(setCfg).catch(() => {});
-  }, []);
+  useEffect(() => { applyAccent(accent); }, [accent]);
 
-  async function save() {
-    try {
-      await invoke("write_config", { config: cfg });
-      setStatus({ msg: "saved to %LOCALAPPDATA%\\Zaka\\z.ini", kind: "ok" });
-    } catch (e) {
-      setStatus({ msg: String(e), kind: "err" });
-    }
+  function pickColor(value: string) {
+    setAccent(value);
+    localStorage.setItem("zaka-accent", value);
+    applyAccent(value);
   }
 
-  function set<K extends keyof Config>(key: K, val: Config[K]) {
-    setCfg((prev) => ({ ...prev, [key]: val }));
-    setStatus({ msg: "", kind: "idle" });
-  }
+  function reset() { pickColor("#7c3aed"); }
 
   return (
-    <div className="tab-panel" style={{ maxWidth: 520 }}>
+    <div className="tab-panel" style={{ maxWidth: 420 }}>
       <div className="card">
-        <div className="card-title">z.ini — %LOCALAPPDATA%\Zaka</div>
+        <div className="card-title">Appearance</div>
 
         <div className="field">
-          <label className="toggle-row" style={{ textTransform: "none", letterSpacing: 0 }}>
-            <input
-              type="checkbox"
-              checked={cfg.console}
-              onChange={(e) => set("console", e.target.checked)}
-            />
-            <span className="toggle-label">Console window (console=1)</span>
-          </label>
-          <div style={{ marginTop: 4, fontSize: 11, color: "var(--muted)", paddingLeft: 25 }}>
-            off = kênh file (z.log / z.cmd), on = AllocConsole + stdin
-          </div>
-        </div>
-
-        <div className="field">
-          <label>Hook engine</label>
-          <select
-            value={cfg.hook}
-            onChange={(e) => set("hook", e.target.value)}
-            style={{ maxWidth: 200 }}
-          >
-            <option value="dr">DR hooks (stealth, default)</option>
-            <option value="minhook">MinHook (fallback)</option>
-          </select>
-          <div style={{ marginTop: 4, fontSize: 11, color: "var(--muted)" }}>
-            DR = debug register, byte-perfect, không ghi đè prologue
-          </div>
-        </div>
-
-        <div className="field">
-          <label>Autoexec script</label>
-          <input
-            type="text"
-            placeholder="%LOCALAPPDATA%\Zaka\autoexec.lua"
-            value={cfg.autoexec}
-            onChange={(e) => set("autoexec", e.target.value)}
-          />
-        </div>
-      </div>
-
-      <div className="card">
-        <div className="card-title">File channel paths</div>
-
-        <div className="field">
-          <label>Log file (z.log)</label>
-          <input
-            type="text"
-            value={cfg.log_path}
-            onChange={(e) => set("log_path", e.target.value)}
-          />
-        </div>
-
-        <div className="field">
-          <label>Command file (z.cmd)</label>
-          <input
-            type="text"
-            value={cfg.cmd_path}
-            onChange={(e) => set("cmd_path", e.target.value)}
-          />
-        </div>
-      </div>
-
-      <div style={{ display: "flex", gap: 10, alignItems: "center" }}>
-        <button className="btn btn-primary" onClick={save}>
-          Save Config
-        </button>
-        <button
-          className="btn btn-secondary"
-          onClick={() => invoke<Config>("read_config").then(setCfg)}
-        >
-          Reload
-        </button>
-        {status.msg && (
-          <span
-            style={{
-              fontSize: 11,
-              color: status.kind === "ok" ? "var(--success)" : "var(--error)",
+          <label>Accent color</label>
+          <div style={{ display: "flex", gap: 8, flexWrap: "wrap", marginBottom: 10 }}>
+            {PRESETS.map(p => (
+              <button
+                key={p.value}
+                onClick={() => pickColor(p.value)}
+                style={{
+                  width: 32, height: 32, borderRadius: "50%",
+                  background: p.value, border: "none", cursor: "pointer",
+                  outline: accent === p.value ? `3px solid ${p.value}` : "none",
+                  outlineOffset: 2,
+                  boxShadow: accent === p.value ? "0 0 0 1px var(--surface)" : "none",
+                  transition: "transform .1s",
+                  transform: accent === p.value ? "scale(1.15)" : "scale(1)",
+                }}
+                title={p.label}
+              />
+            ))}
+            {/* custom color */}
+            <label style={{
+              width: 32, height: 32, borderRadius: "50%",
+              border: "2px dashed var(--border)", cursor: "pointer",
+              display: "flex", alignItems: "center", justifyContent: "center",
+              fontSize: 16, color: "var(--muted)", position: "relative",
+              textTransform: "none", letterSpacing: 0,
             }}
-          >
-            {status.msg}
-          </span>
-        )}
+              title="Custom color"
+            >
+              +
+              <input
+                type="color"
+                value={accent}
+                onChange={e => pickColor(e.target.value)}
+                style={{ position: "absolute", opacity: 0, width: "100%", height: "100%", cursor: "pointer" }}
+              />
+            </label>
+          </div>
+          <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+            <div style={{ width: 24, height: 24, borderRadius: 4, background: accent }} />
+            <span style={{ fontFamily: "var(--mono)", fontSize: 12, color: "var(--text)" }}>{accent}</span>
+            <button className="btn btn-secondary btn-sm" onClick={reset}>Reset</button>
+          </div>
+        </div>
+      </div>
+
+      <div className="card">
+        <div className="card-title">Storage locations</div>
+        <div style={{ fontSize: 11, color: "var(--muted)", lineHeight: 2, fontFamily: "var(--mono)" }}>
+          <div>Config &nbsp;&nbsp;→ %LOCALAPPDATA%\Zaka\z.ini</div>
+          <div>Log &nbsp;&nbsp;&nbsp;&nbsp;→ %LOCALAPPDATA%\Zaka\z.log</div>
+          <div>Scripts &nbsp;→ %LOCALAPPDATA%\Zaka\scripts\</div>
+          <div>AutoExec → %LOCALAPPDATA%\Zaka\autoexec\</div>
+        </div>
       </div>
     </div>
   );

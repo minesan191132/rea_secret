@@ -145,6 +145,10 @@ fn autoexec_dir() -> std::path::PathBuf {
     zaka_dir().join("autoexec")
 }
 
+fn scripts_dir() -> std::path::PathBuf {
+    zaka_dir().join("scripts")
+}
+
 #[derive(Serialize)]
 pub struct ScriptEntry {
     name: String,
@@ -215,6 +219,57 @@ fn open_autoexec_dir() -> Result<(), String> {
     Ok(())
 }
 
+// ── script vault ────────────────────────────────────────────────────────────
+
+#[tauri::command]
+fn list_scripts() -> Vec<ScriptEntry> {
+    let dir = scripts_dir();
+    let rd = match std::fs::read_dir(&dir) {
+        Ok(r) => r,
+        Err(_) => return vec![],
+    };
+    let mut entries: Vec<ScriptEntry> = rd
+        .flatten()
+        .filter(|e| {
+            e.path().extension()
+                .and_then(|x| x.to_str())
+                .map(|x| x.eq_ignore_ascii_case("lua") || x.eq_ignore_ascii_case("txt"))
+                .unwrap_or(false)
+        })
+        .map(|e| ScriptEntry {
+            name: e.file_name().to_string_lossy().to_string(),
+            size: e.metadata().map(|m| m.len()).unwrap_or(0),
+        })
+        .collect();
+    entries.sort_by(|a, b| a.name.cmp(&b.name));
+    entries
+}
+
+#[tauri::command]
+fn read_script(name: String) -> Result<String, String> {
+    std::fs::read_to_string(scripts_dir().join(&name)).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn save_script(name: String, content: String) -> Result<(), String> {
+    let dir = scripts_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let safe = name.replace(['/', '\\', ':', '*', '?', '"', '<', '>', '|'], "_");
+    let fname = if safe.to_lowercase().ends_with(".lua") || safe.to_lowercase().ends_with(".txt") {
+        safe
+    } else {
+        format!("{}.lua", safe)
+    };
+    std::fs::write(dir.join(fname), content).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn delete_script(name: String) -> Result<(), String> {
+    std::fs::remove_file(scripts_dir().join(&name)).map_err(|e| e.to_string())
+}
+
+// ── send script ─────────────────────────────────────────────────────────────
+
 #[tauri::command]
 fn send_script(script: String) -> Result<(), String> {
     let path = zaka_dir().join("z.cmd");
@@ -261,6 +316,10 @@ pub fn run() {
             save_autoexec,
             delete_autoexec,
             open_autoexec_dir,
+            list_scripts,
+            read_script,
+            save_script,
+            delete_script,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
