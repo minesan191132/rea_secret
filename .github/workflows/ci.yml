@@ -46,6 +46,14 @@ jobs:
       - name: "tests: error line numbers"
         run: python tests/test_lineoffset.py
 
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zaka-build
+          path: |
+            build/executor.dll
+            build/zaka-injector.exe
+          if-no-files-found: warn
+
   # Keeps CMakeLists.txt honest - it is easy for it to drift away from
   # build.bat - and gives the MSVC leg a run. MSVC is advisory for now: it has
   # not been exercised on this code base yet, so it may not be green; it shows
