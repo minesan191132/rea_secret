@@ -172,8 +172,36 @@ Cập nhật: 2026-12-01. Trạng thái tính theo commit `0c9ec4f` (source đã
     lib + link libs tương ứng.
   - Xong khi: build pass, overlay lên được trên process có D3D11 swapchain,
     INSERT toggle, Editor queue script, Console hiện log.
-- [ ] **Lớp kernel cho Hyperion/Byfrion**: driver đã ký hoặc BYOVD, IOCTL
-      contract, vô hiệu callback theo từng build; hiện repo chỉ có phần user-mode.
+- [x] **Lớp kernel cho Hyperion/Byfrion** — xong.
+  - `driver/kdutil.{h,cpp}`: BYOVD module dùng Intel iqvw64e.sys
+    (CVE-2015-2291). IOCTL `0x80862007`/`0x80862008` (MmMapIoSpace wrapper)
+    cho arbitrary physical R/W. Page-table walk 4 cấp (PML4→PDPT→PD→PT)
+    dịch VA→PA, hỗ trợ 2MB large page và 1GB huge page.
+  - Brute-force system CR3: quét PA thấp cho tới khi VA ntoskrnl dịch ra
+    chữ ký MZ — bootstrap không cần DirBase biết trước.
+  - `FindExport()`: đọc export table kernel-mode qua physical R/W, tìm
+    `PsInitialSystemProcess` → walk `ActiveProcessLinks` cho EPROCESS/DirBase
+    theo PID.
+  - Callback neutralisation: scan mã máy `PsSetCreate*NotifyRoutine` /
+    `PsSetLoadImageNotifyRoutine` cho `lea reg, [rip+disp32]` → trỏ tới
+    mảng `EX_CALLBACK_ROUTINE_BLOCK*` (tối đa 64 slot). Walk từng entry,
+    resolve module bằng `SystemModuleInformation`, zero slot nếu module
+    chứa substring target ("hyperion", "byfron").
+  - `RemoveObCallbacksByName()`: walk `CallbackList` (LIST_ENTRY) trên
+    `PsProcessType` / `PsThreadType` → unlink node có callback thuộc
+    module target.
+  - `NeutraliseByName(substr)`: one-call convenience, trả
+    `NeutraliseResult` với số lượng process/thread/image/ob callback đã xoá.
+  - `injector/main.cpp`: thêm `--kernel` và `--driver <path>`. Khi
+    `--kernel`: load driver → `NeutraliseByName("hyperion")` +
+    `NeutraliseByName("byfron")` → in kết quả → inject → `Shutdown()`.
+  - Build: `build.bat` thêm step compile `kdutil.o` + link `-lntdll`;
+    `CMakeLists.txt` thêm target `kdutil` static lib.
+  - EPROCESS offsets hardcode W10 20H1–W11 24H2 (`UniqueProcessId` 0x440,
+    `ActiveProcessLinks` 0x448, `DirectoryTableBase` 0x028). Production
+    cần derive từ PDB hoặc build number.
+  - Xong khi: build pass, `--kernel` load driver + neutralise callback +
+    inject trên máy có HVCI tắt.
 - [x] **Sửa lệch số dòng** ở fallback mode do bọc source thêm 1 dòng
       (`executor/env.cpp::Execute`). — xong (commit P2-a)
   - `executor/errline.h::UnwrapLines`: tìm location đầu tiên
@@ -204,4 +232,5 @@ map (con đường duy nhất — P1-4 gỡ 3 cách `LoadLibraryW` + PEB unlink)
 pathRemote trước khi free, hook bằng thanh ghi gỡ lỗi (byte không đổi),
 hiệu đúng số dòng báo lỗi ở fallback mode, CI chạy đủ test, build MinGW
 sạch, **ImGui overlay** (D3D11 Present hook, editor/console/status tabs, INSERT
-toggle).
+toggle), **BYOVD kernel layer** (iqvw64e.sys, physical R/W, page-table walk,
+callback neutralisation cho Hyperion/Byfron, `--kernel` flag trong injector).

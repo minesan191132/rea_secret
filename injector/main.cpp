@@ -18,6 +18,8 @@
 //   --method auto|manualmap    both are the manual map (kept for compat)
 //   --timeout <seconds>   how long to wait for the process (20)
 //   --delay <ms>          wait before injecting (0)
+//   --kernel              BYOVD: load iqvw64e.sys, remove anticheat callbacks
+//   --driver <path>       path to iqvw64e.sys (default: next to injector)
 //   --list                list running Roblox processes and exit
 #include <windows.h>
 #include <tlhelp32.h>
@@ -27,6 +29,7 @@
 #include <string>
 
 #include "manualmap.h"
+#include "../driver/kdutil.h"
 
 namespace {
 
@@ -181,17 +184,16 @@ int wmain(int argc, wchar_t** argv) {
     std::wstring dllPath = argv[1];
     std::wstring target = L"RobloxPlayerBeta.exe";
     std::wstring method = L"auto";
+    std::wstring driverPath;
     DWORD explicitPid = 0;
     int timeout = 20;
     int delayMs = 0;
     bool listOnly = false;
+    bool useKernel = false;
 
     for (int i = 2; i < argc; ++i) {
         const std::wstring a = argv[i];
         if (a == L"--no-hide") {
-            // Obsolete: PEB unlinking only ever applied to the LoadLibrary
-            // methods, which are gone (P1-4). A manual-mapped image has no
-            // loader entry to hide in the first place.
             printf("[*] --no-hide ignored: manual map never creates a loader entry\n");
         } else if (a == L"--list") {
             listOnly = true;
@@ -204,6 +206,11 @@ int wmain(int argc, wchar_t** argv) {
             delayMs = _wtoi(argv[++i]);
         } else if (a == L"--pid" && i + 1 < argc) {
             explicitPid = static_cast<DWORD>(_wtoi(argv[++i]));
+        } else if (a == L"--kernel") {
+            useKernel = true;
+        } else if (a == L"--driver" && i + 1 < argc) {
+            driverPath = argv[++i];
+            useKernel = true;
         } else if (!a.empty() && a[0] != L'-') {
             target = a;
         }
@@ -234,6 +241,54 @@ int wmain(int argc, wchar_t** argv) {
 
     EnableDebugPrivilege();
     SetConsoleOutputCP(CP_UTF8);
+
+    // --- kernel-mode bypass (BYOVD) ----------------------------------------
+    if (useKernel) {
+        printf("[*] kernel bypass requested\n");
+
+        // Resolve driver path: --driver <path>, or iqvw64e.sys next to injector.
+        std::string drvNarrow;
+        if (!driverPath.empty()) {
+            drvNarrow = Narrow(driverPath);
+        } else {
+            wchar_t self[MAX_PATH * 2]{};
+            GetModuleFileNameW(nullptr, self, MAX_PATH * 2);
+            std::wstring selfStr(self);
+            size_t slash = selfStr.find_last_of(L"\\/");
+            if (slash != std::wstring::npos)
+                drvNarrow = Narrow(selfStr.substr(0, slash + 1)) + "iqvw64e.sys";
+        }
+
+        if (drvNarrow.empty() || GetFileAttributesA(drvNarrow.c_str()) == INVALID_FILE_ATTRIBUTES) {
+            printf("[!] driver not found: %s\n", drvNarrow.c_str());
+            printf("    place iqvw64e.sys next to the injector or use --driver <path>\n");
+            return 9;
+        }
+
+        std::string kdErr;
+        if (!kd::Init(drvNarrow, kdErr)) {
+            printf("[!] BYOVD init failed: %s\n", kdErr.c_str());
+            return 9;
+        }
+        printf("  [+] vulnerable driver loaded (%s)\n", drvNarrow.c_str());
+
+        kd::NeutraliseResult nr = kd::NeutraliseByName("hyperion");
+        // Also try "byfron" in case the driver name changed.
+        kd::NeutraliseResult nr2 = kd::NeutraliseByName("byfron");
+        nr.processNotify += nr2.processNotify;
+        nr.threadNotify  += nr2.threadNotify;
+        nr.imageNotify   += nr2.imageNotify;
+        nr.obCallbacks   += nr2.obCallbacks;
+
+        const int total = nr.processNotify + nr.threadNotify +
+                          nr.imageNotify + nr.obCallbacks;
+        if (total > 0) {
+            printf("  [+] neutralised %d callback(s): process=%d thread=%d image=%d ob=%d\n",
+                   total, nr.processNotify, nr.threadNotify, nr.imageNotify, nr.obCallbacks);
+        } else {
+            printf("  [*] no anticheat callbacks found (may not be loaded yet)\n");
+        }
+    }
 
     DWORD pid = explicitPid;
     if (!pid) {
@@ -292,6 +347,7 @@ int wmain(int argc, wchar_t** argv) {
                : "  [!] MZ / PE signatures still readable at %p\n",
            reinterpret_cast<void*>(mapped.base));
     CloseHandle(proc);
+    if (useKernel) kd::Shutdown();
     printf("[+] done - check the log channel\n");
     return 0;
 }

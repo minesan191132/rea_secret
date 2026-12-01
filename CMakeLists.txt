@@ -41,9 +41,13 @@ if (MSVC)
     set_property(TARGET executor PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded")
 endif()
 
+# kdutil (BYOVD kernel utility, static)
+add_library(kdutil STATIC driver/kdutil.cpp)
+target_include_directories(kdutil PUBLIC driver)
+
 # injector.exe
 add_executable(zaka-injector injector/main.cpp injector/manualmap.cpp)
-target_link_libraries(zaka-injector PRIVATE psapi)
+target_link_libraries(zaka-injector PRIVATE kdutil psapi ntdll)
 if (MSVC)
     target_compile_options(zaka-injector PRIVATE /MT)
     set_property(TARGET zaka-injector PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded")
