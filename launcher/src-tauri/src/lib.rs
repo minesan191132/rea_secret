@@ -1,5 +1,6 @@
 use serde::{Deserialize, Serialize};
 use sysinfo::System;
+use tauri::Manager;
 
 #[derive(Serialize, Clone)]
 pub struct ProcessInfo {
