@@ -55,6 +55,20 @@ constexpr DefaultPattern kDefaults[] = {
 
     // scheduler hook: TaskScheduler::step(self, tag, dt, now)
     {"task_step",          ""},
+
+    // --- optional identity / metatable extensions (sigs.ini only) ---------
+    // Standard Luau (open-source binary; offsets differ per Roblox build).
+    {"lua_getmetatable",   ""},
+    {"lua_setmetatable",   ""},
+    {"lua_tointeger",      ""},
+
+    // Roblox-specific extensions; not present in vanilla Luau builds.
+    {"lua_setreadonly",    ""},
+    {"lua_getreadonly",    ""},
+
+    // ScriptContext identity control (varies significantly per build).
+    {"rbx_setidentity",    ""},
+    {"rbx_getidentity",    ""},
 };
 // clang-format on
 

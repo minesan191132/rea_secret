@@ -134,8 +134,23 @@ Cập nhật: 2026-11-30. Trạng thái tính theo commit `0c9ec4f` (source đã
 
 ## P2 — mở rộng năng lực
 
-- [ ] **Identity API** (`setidentity`, `getrawmetatable`, `hookfunction`, `getsenv`):
-      cần reverse `ScriptContext`, offset đổi theo từng version.
+- [x] **Identity API scaffolding** (`setidentity`, `getidentity`, `getrawmetatable`,
+      `setrawmetatable`, `setreadonly`, `getreadonly`) — xong (không cần build lại).
+  - `executor/luau.h`: 7 slot mới (`lua_getmetatable`, `lua_setmetatable`,
+    `lua_tointeger`, `lua_setreadonly`, `lua_getreadonly`, `rbx_setidentity`,
+    `rbx_getidentity`) + 3 capability check (`MetatableReady`, `ReadonlyReady`,
+    `IdentityReady`).
+  - `executor/env.cpp`: 6 C-closure implementation, cài điều kiện trong
+    `InstallImpl` và `InstallExtensions` (gọi sau `sigs reload` khi đã attached).
+  - `executor/rbx.cpp`: 7 key mới trong `kKeys[]`, enum, `set()` tương ứng;
+    `MissingCount` → 29 (22 cũ + 7 extension, không tính `task_step`).
+  - `docs/sigs.example.ini`: thêm 7 key mới có hướng dẫn.
+  - Xong khi: `state` báo `extensions: metatable=on readonly=on identity=on`
+    sau khi điền đủ 7 key vào `sigs.ini`.
+  - **Còn thiếu:** `hookfunction`, `getsenv` (cần struct layout của Luau closure
+    và `Script` environment, chưa có trong repo); `setrawmetatable` trên Roblox
+    Instance bị chặn bởi `__metatable` ở C level — cần struct-level write với
+    offset cụ thể của build.
 - [ ] **UI ImGui** thay console (thêm font, renderer, input channel riêng).
 - [ ] **Lớp kernel cho Hyperion/Byfrion**: driver đã ký hoặc BYOVD, IOCTL
       contract, vô hiệu callback theo từng build; hiện repo chỉ có phần user-mode.

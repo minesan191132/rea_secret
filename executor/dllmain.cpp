@@ -355,6 +355,12 @@ int HookLuauLoad(lua_State* L, const char* chunkname, const char* data,
                 chunkname ? chunkname : "?");
             if (installed) {
                 Log("%s", OB("[zaka] print / warn / getgenv installed").c_str());
+                if (luau.MetatableReady())
+                    Log("%s", OB("[zaka] getrawmetatable / setrawmetatable installed").c_str());
+                if (luau.ReadonlyReady())
+                    Log("%s", OB("[zaka] setreadonly / getreadonly installed").c_str());
+                if (luau.IdentityReady())
+                    Log("%s", OB("[zaka] setidentity / getidentity installed").c_str());
             } else {
                 Log("%s",
                     OB("[zaka] running in fallback mode: script output stays in the "
@@ -521,6 +527,10 @@ void CmdState() {
            (g_hookLoad || g_hookStep) ? "" : " (no hook yet)");
     printf("  api        : %d resolved, %d missing\n", luau.ResolvedCount(),
            luau.MissingCount());
+    printf("  extensions : metatable=%s  readonly=%s  identity=%s\n",
+           luau.MetatableReady() ? "on" : "off",
+           luau.ReadonlyReady()  ? "on" : "off",
+           luau.IdentityReady()  ? "on" : "off");
     printf("  queued     : %d\n", static_cast<int>(QueueSize()));
     printf("  sigs       : %d entries", static_cast<int>(sigs::Count()));
     if (!sigs::Build().empty()) printf("  build %s", sigs::Build().c_str());
@@ -549,8 +559,13 @@ void CmdSigsReload() {
             printf("  task-step hook installed\n");
         }
     }
-    if (g_state.load() && !env::CapturesOutput()) {
-        if (env::Install(g_state.load())) printf("  print / warn / getgenv installed\n");
+    if (g_state.load()) {
+        if (!env::CapturesOutput()) {
+            if (env::Install(g_state.load())) printf("  print / warn / getgenv installed\n");
+        } else {
+            // Already attached: try to pick up any newly resolved extension slots.
+            env::InstallExtensions(g_state.load());
+        }
     }
 }
 

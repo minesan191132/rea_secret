@@ -188,11 +188,96 @@ const char* Pooled(const std::string& s) {
     return pool.back().c_str();
 }
 
+// --- identity / metatable API -------------------------------------------
+
+// getrawmetatable(val) → table or nil
+// Calls the C-level lua_getmetatable, which skips the __metatable string-key
+// check that guards the script-level getmetatable.
+int GetrawmetatableImpl(lua_State* L) {
+    if (!luau.lua_getmetatable) {
+        if (luau.lua_pushnil) luau.lua_pushnil(L);
+        return 1;
+    }
+    if (!luau.lua_getmetatable(L, 1)) {
+        if (luau.lua_pushnil) luau.lua_pushnil(L);
+        return 1;
+    }
+    return 1;
+}
+
+// setrawmetatable(obj, mt|nil) → obj
+// Sets the metatable at the C level.  Note: lua_setmetatable still rejects
+// if the existing MT has a __metatable field (a Roblox Instance does).  A
+// true raw write for those requires a direct struct-level patch; that path
+// needs struct offsets derived from the specific build.
+int SetrawmetatableImpl(lua_State* L) {
+    if (!luau.lua_setmetatable || !luau.lua_pushvalue) return 0;
+    if (!luau.lua_gettop) return 0;
+    // Ensure exactly 2 values on the stack: obj(1) mt(2).
+    const int n = luau.lua_gettop(L);
+    if (n < 1) return 0;
+    if (n < 2) {
+        if (luau.lua_pushnil) luau.lua_pushnil(L);
+    } else if (n > 2) {
+        luau.lua_settop(L, 2);
+    }
+    // lua_setmetatable(L, 1): pops top (-1 == mt) and sets it on obj at idx 1.
+    luau.lua_setmetatable(L, 1);
+    luau.lua_pushvalue(L, 1);
+    return 1;
+}
+
+// setreadonly(table, bool)
+int SetreadonlyImpl(lua_State* L) {
+    if (!luau.lua_setreadonly || !luau.lua_toboolean || !luau.lua_gettop) return 0;
+    if (luau.lua_gettop(L) < 2) return 0;
+    const int enabled = luau.lua_toboolean(L, 2);
+    luau.lua_setreadonly(L, 1, enabled);
+    return 0;
+}
+
+// getreadonly(table) → bool
+int GetreadonlyImpl(lua_State* L) {
+    if (!luau.lua_getreadonly || !luau.lua_pushboolean) {
+        if (luau.lua_pushboolean) luau.lua_pushboolean(L, 0);
+        return 1;
+    }
+    luau.lua_pushboolean(L, luau.lua_getreadonly(L, 1));
+    return 1;
+}
+
+// setidentity(level) — sets the script identity level for the current thread.
+int SetidentityImpl(lua_State* L) {
+    if (!luau.rbx_setidentity || !luau.lua_tointeger) return 0;
+    luau.rbx_setidentity(L, luau.lua_tointeger(L, 1));
+    return 0;
+}
+
+// getidentity() → int
+int GetidentityImpl(lua_State* L) {
+    if (!luau.lua_pushinteger) return 0;
+    luau.lua_pushinteger(L, luau.rbx_getidentity ? luau.rbx_getidentity(L) : 0);
+    return 1;
+}
+
 static void InstallImpl(lua_State* L) {
     SetGlobal(L, Pooled(OB("print")), PrintImpl);
     SetGlobal(L, Pooled(OB("warn")), WarnImpl);
     SetGlobal(L, Pooled(OB("loadstring")), LoadstringImpl);
     SetGlobal(L, Pooled(OB("getgenv")), GetgenvImpl);
+
+    if (luau.MetatableReady()) {
+        SetGlobal(L, Pooled(OB("getrawmetatable")), GetrawmetatableImpl);
+        SetGlobal(L, Pooled(OB("setrawmetatable")), SetrawmetatableImpl);
+    }
+    if (luau.ReadonlyReady()) {
+        SetGlobal(L, Pooled(OB("setreadonly")), SetreadonlyImpl);
+        SetGlobal(L, Pooled(OB("getreadonly")), GetreadonlyImpl);
+    }
+    if (luau.IdentityReady()) {
+        SetGlobal(L, Pooled(OB("setidentity")), SetidentityImpl);
+        SetGlobal(L, Pooled(OB("getidentity")), GetidentityImpl);
+    }
     g_captures.store(true);
 }
 
@@ -200,6 +285,22 @@ bool Install(lua_State* L) {
     if (!L || !luau.EnvReady()) return false;
     InstallImpl(L);
     return true;
+}
+
+void InstallExtensions(lua_State* L) {
+    if (!L || !luau.EnvReady()) return;
+    if (luau.MetatableReady()) {
+        SetGlobal(L, Pooled(OB("getrawmetatable")), GetrawmetatableImpl);
+        SetGlobal(L, Pooled(OB("setrawmetatable")), SetrawmetatableImpl);
+    }
+    if (luau.ReadonlyReady()) {
+        SetGlobal(L, Pooled(OB("setreadonly")), SetreadonlyImpl);
+        SetGlobal(L, Pooled(OB("getreadonly")), GetreadonlyImpl);
+    }
+    if (luau.IdentityReady()) {
+        SetGlobal(L, Pooled(OB("setidentity")), SetidentityImpl);
+        SetGlobal(L, Pooled(OB("getidentity")), GetidentityImpl);
+    }
 }
 
 bool Execute(lua_State* L, const std::string& src, const std::string& chunkname) {

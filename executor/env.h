@@ -24,4 +24,10 @@ std::string LastError();
 // scripts, they just print through the game's own print.
 bool CapturesOutput();
 
+// Re-checks extension capability flags and installs any newly resolved
+// globals (getrawmetatable, setreadonly, setidentity, …) into an already-
+// attached state.  Safe to call more than once; already-installed globals
+// are simply overwritten with the same function.  Call after sigs reload.
+void InstallExtensions(lua_State* L);
+
 }  // namespace env

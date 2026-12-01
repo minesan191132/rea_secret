@@ -76,6 +76,27 @@ struct LuauApi {
                      size_t size, int env) = nullptr;
     int (*lua_pcall)(lua_State* L, int nargs, int nresults, int errfunc) = nullptr;
 
+    // --- metatable (C-level, skips __metatable string key on get) ----------
+    // lua_getmetatable: pushes metatable of obj at idx; returns 0 (no MT) or 1.
+    // lua_setmetatable: pops top-of-stack and sets as MT of obj at idx; still
+    //   rejects when the existing MT has a __metatable field (use a Roblox-
+    //   specific raw write for full bypass on protected objects).
+    int  (*lua_getmetatable)(lua_State* L, int idx) = nullptr;
+    int  (*lua_setmetatable)(lua_State* L, int idx) = nullptr;
+
+    // --- number coercions --------------------------------------------------
+    int (*lua_tointeger)(lua_State* L, int idx) = nullptr;
+
+    // --- Roblox extensions (resolved from sigs.ini when present) -----------
+    // lua_setreadonly / lua_getreadonly: Roblox's table lock API.
+    void (*lua_setreadonly)(lua_State* L, int idx, int enabled) = nullptr;
+    int  (*lua_getreadonly)(lua_State* L, int idx) = nullptr;
+
+    // ScriptContext identity control.  Prototype observed in recent
+    // Studio/client builds; adjust sigs.ini if your build differs.
+    void (*rbx_setidentity)(lua_State* L, int level) = nullptr;
+    int  (*rbx_getidentity)(lua_State* L) = nullptr;
+
     // --- capability checks -------------------------------------------------
     // Minimum needed to run anything at all: compile a chunk and call it.
     bool CoreReady() const { return luau_load != nullptr && lua_pcall != nullptr; }
@@ -94,6 +115,12 @@ struct LuauApi {
         return lua_pushcclosurek && lua_setglobal && lua_getglobal &&
                lua_type && lua_tolstring && lua_createtable && lua_settop;
     }
+
+    // Extension capability checks (optional; each guarded at install time).
+    bool MetatableReady() const { return lua_getmetatable && lua_setmetatable; }
+    bool ReadonlyReady()  const { return lua_setreadonly && lua_getreadonly; }
+    bool IdentityReady()  const { return rbx_setidentity && rbx_getidentity &&
+                                         lua_tointeger && lua_pushinteger; }
 
     int ResolvedCount() const;
     int MissingCount() const;

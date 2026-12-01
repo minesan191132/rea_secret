@@ -30,6 +30,10 @@ chúng cần tên RemoteEvent/RemoteFunction và cấu trúc DataModel của ri�
 | `print`, `warn` | có điều kiện | bị thay bởi zaka khi `lua_pushcclosurek`/`lua_setglobal` resolve được; nếu không, output đi ra log gốc của game |
 | `loadstring()` | có điều kiện | do zaka cài khi `EnvReady`; Roblox thường disable bản gốc |
 | `getgenv()` | có điều kiện | cùng điều kiện `EnvReady`; bảng dùng chung giữa các script |
+| `getrawmetatable(val)` | có điều kiện | cần `lua_getmetatable` + `lua_setmetatable` trong `sigs.ini`; bypass `__metatable` ở mức C nhưng **không** vượt qua Instance được |
+| `setrawmetatable(obj, mt)` | có điều kiện | cùng điều kiện; Instance bị chặn ở C level |
+| `setreadonly(t, bool)` / `getreadonly(t)` | có điều kiện | cần `lua_setreadonly` + `lua_getreadonly` trong `sigs.ini` |
+| `setidentity(level)` / `getidentity()` | có điều kiện | cần `rbx_setidentity` + `rbx_getidentity` + `lua_tointeger` trong `sigs.ini` |
 | `script`, `require`, asset | theo game | không phải executor cấp, phụ thuộc place |
 
 ## Chưa hỗ trợ
@@ -37,8 +41,7 @@ chúng cần tên RemoteEvent/RemoteFunction và cấu trúc DataModel của ri�
 Các hàm thường thấy trong script exploit công khai **chưa tồn tại** trong env
 này. Gọi chúng sẽ `attempt to call a nil value`:
 
-- `getidentity`, `setidentity`, `getrawmetatable`, `setrawmetatable`,
-  `setreadonly`, `hookfunction`, `hookmetamethod`, `getsenv`, `getfenv`,
+- `hookfunction`, `hookmetamethod`, `getsenv`, `getfenv`,
   `getrenv`, `getgc`, `getloadedmodules`, `getnamecallmethod`,
   `checkcallstack`, `syn`, `consoleclear`.
 - Bypass CoreGui, identity cao, alter game state bị khoá: cần reverse

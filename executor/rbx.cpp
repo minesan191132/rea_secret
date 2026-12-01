@@ -22,6 +22,7 @@ LuauApi luau;
 
 int LuauApi::ResolvedCount() const {
     const void* const slots[] = {
+        // standard API (22 slots)
         reinterpret_cast<const void*>(lua_newthread),
         reinterpret_cast<const void*>(lua_gettop),
         reinterpret_cast<const void*>(lua_settop),
@@ -44,6 +45,14 @@ int LuauApi::ResolvedCount() const {
         reinterpret_cast<const void*>(lua_setglobal),
         reinterpret_cast<const void*>(luau_load),
         reinterpret_cast<const void*>(lua_pcall),
+        // extension slots (7 slots, optional)
+        reinterpret_cast<const void*>(lua_getmetatable),
+        reinterpret_cast<const void*>(lua_setmetatable),
+        reinterpret_cast<const void*>(lua_tointeger),
+        reinterpret_cast<const void*>(lua_setreadonly),
+        reinterpret_cast<const void*>(lua_getreadonly),
+        reinterpret_cast<const void*>(rbx_setidentity),
+        reinterpret_cast<const void*>(rbx_getidentity),
     };
     int n = 0;
     for (const void* s : slots) {
@@ -52,7 +61,8 @@ int LuauApi::ResolvedCount() const {
     return n;
 }
 
-int LuauApi::MissingCount() const { return 22 - ResolvedCount(); }
+// 22 standard + 7 optional extension slots (task_step not counted: not in LuauApi).
+int LuauApi::MissingCount() const { return 29 - ResolvedCount(); }
 
 namespace rbx {
 
@@ -267,12 +277,17 @@ bool Resolve(const ModuleInfo& mod, bool verbose) {
     g_luauLoad = g_taskStep = g_pcall = 0;
 
     static const char* kKeys[] = {
+        // standard API
         "luau_load", "lua_pcall", "lua_gettop", "lua_settop", "lua_type",
         "lua_typename", "lua_newthread", "lua_tolstring", "lua_toboolean",
         "lua_getglobal", "lua_getfield", "lua_setglobal", "lua_setfield",
         "lua_pushnil", "lua_pushnumber", "lua_pushinteger", "lua_pushboolean",
         "lua_pushlstring", "lua_pushstring", "lua_pushvalue", "lua_pushcclosurek",
         "lua_createtable", "task_step",
+        // optional extensions
+        "lua_getmetatable", "lua_setmetatable", "lua_tointeger",
+        "lua_setreadonly", "lua_getreadonly",
+        "rbx_setidentity", "rbx_getidentity",
     };
 
     if (sigs::Count() == 0) {
@@ -318,7 +333,11 @@ bool Resolve(const ModuleInfo& mod, bool verbose) {
         kLoad, kPcall, kGettop, kSettop, kType, kTypename, kNewthread, kTolstring,
         kToboolean, kGetglobal, kGetfield, kSetglobal, kSetfield, kPushnil,
         kPushnumber, kPushinteger, kPushboolean, kPushlstring, kPushstring,
-        kPushvalue, kPushcclosurek, kCreatetable, kTaskStep
+        kPushvalue, kPushcclosurek, kCreatetable, kTaskStep,
+        // extension slots
+        kGetmetatable, kSetmetatable, kTointeger,
+        kSetreadonly, kGetreadonly,
+        kRbxSetidentity, kRbxGetidentity,
     };
 
     set(kLoad, luau.luau_load);
@@ -344,6 +363,13 @@ bool Resolve(const ModuleInfo& mod, bool verbose) {
     set(kPushcclosurek, luau.lua_pushcclosurek);
     set(kCreatetable, luau.lua_createtable);
     (void)kTaskStep;
+    set(kGetmetatable,   luau.lua_getmetatable);
+    set(kSetmetatable,   luau.lua_setmetatable);
+    set(kTointeger,      luau.lua_tointeger);
+    set(kSetreadonly,    luau.lua_setreadonly);
+    set(kGetreadonly,    luau.lua_getreadonly);
+    set(kRbxSetidentity, luau.rbx_setidentity);
+    set(kRbxGetidentity, luau.rbx_getidentity);
 
     g_luauLoad = g_res[kLoad].addr;
     g_pcall = g_res[kPcall].addr;
