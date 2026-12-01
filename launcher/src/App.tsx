@@ -4,6 +4,7 @@ import ScriptTab from "./components/ScriptTab";
 import AutoExecTab from "./components/AutoExecTab";
 import SettingsTab from "./components/SettingsTab";
 import LogTab from "./components/LogTab";
+import logo from "./assets/logo.png";
 import "./index.css";
 
 type Tab = "inject" | "script" | "autoexec" | "settings" | "log";
@@ -22,6 +23,7 @@ export default function App() {
   return (
     <div className="layout">
       <header className="header">
+        <img src={logo} alt="Zaka" style={{ height: 28, width: 28, borderRadius: 4, marginRight: 2 }} />
         <span className="header-brand">Zaka</span>
         {TABS.map((t) => (
           <button
