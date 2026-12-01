@@ -23,6 +23,77 @@ fn list_processes() -> Vec<ProcessInfo> {
     procs
 }
 
+// ── Roblox version detection ─────────────────────────────────────────────────
+
+#[derive(Serialize)]
+pub struct VersionStatus {
+    current: String,          // e.g. "version-abc123def456"
+    last_good: String,        // what was stored in z.ini
+    changed: bool,            // current != last_good && last_good != ""
+    roblox_running: bool,
+}
+
+/// Extract "version-<hash>" from a Roblox exe path.
+/// Path looks like: C:\Users\...\AppData\Local\Roblox\Versions\version-<hash>\RobloxPlayerBeta.exe
+fn extract_roblox_version(path: &std::path::Path) -> Option<String> {
+    path.components().find_map(|c| {
+        let s = c.as_os_str().to_string_lossy();
+        if s.starts_with("version-") { Some(s.to_string()) } else { None }
+    })
+}
+
+#[tauri::command]
+fn check_roblox_version() -> VersionStatus {
+    let mut sys = System::new_all();
+    sys.refresh_all();
+
+    // Find any running Roblox player process and grab its exe path
+    let current = sys.processes().values().find_map(|p| {
+        let name = p.name().to_string_lossy().to_lowercase();
+        if name.contains("robloxplayer") || name == "robloxplayerbeta.exe" {
+            p.exe().and_then(|path| extract_roblox_version(path))
+        } else {
+            None
+        }
+    });
+
+    let roblox_running = current.is_some();
+    let current = current.unwrap_or_default();
+
+    // Read last_good_version from z.ini
+    let dir = zaka_dir();
+    let ini_path = dir.join("z.ini");
+    let ini_content = std::fs::read_to_string(&ini_path).unwrap_or_default();
+    let last_good = ini_content.lines()
+        .find_map(|line| {
+            let line = line.trim();
+            if line.starts_with("roblox_version=") {
+                Some(line.trim_start_matches("roblox_version=").to_string())
+            } else { None }
+        })
+        .unwrap_or_default();
+
+    let changed = roblox_running && !last_good.is_empty() && current != last_good;
+
+    VersionStatus { current, last_good, changed, roblox_running }
+}
+
+/// Call after a successful inject to record the current version as good.
+#[tauri::command]
+fn confirm_roblox_version(version: String) -> Result<(), String> {
+    let dir = zaka_dir();
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let ini_path = dir.join("z.ini");
+    let old = std::fs::read_to_string(&ini_path).unwrap_or_default();
+
+    let mut lines: Vec<String> = old.lines()
+        .filter(|l| !l.trim().starts_with("roblox_version="))
+        .map(|l| l.to_string())
+        .collect();
+    lines.push(format!("roblox_version={}", version));
+    std::fs::write(&ini_path, lines.join("\n") + "\n").map_err(|e| e.to_string())
+}
+
 #[derive(Deserialize)]
 pub struct InjectArgs {
     injector_path: String,
@@ -320,6 +391,8 @@ pub fn run() {
             read_script,
             save_script,
             delete_script,
+            check_roblox_version,
+            confirm_roblox_version,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
