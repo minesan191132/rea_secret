@@ -15,6 +15,9 @@ add_library(minhook STATIC
     vendor/minhook/src/trampoline.c
     vendor/minhook/src/hde/hde64.c)
 target_include_directories(minhook PUBLIC vendor/minhook/include vendor/minhook/src)
+if (MSVC)
+    set_property(TARGET minhook PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded")
+endif()
 
 # Dear ImGui (static)
 add_library(imgui STATIC
@@ -25,6 +28,9 @@ add_library(imgui STATIC
     vendor/imgui/backends/imgui_impl_dx11.cpp
     vendor/imgui/backends/imgui_impl_win32.cpp)
 target_include_directories(imgui PUBLIC vendor/imgui vendor/imgui/backends)
+if (MSVC)
+    set_property(TARGET imgui PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded")
+endif()
 
 # executor.dll
 add_library(executor SHARED
@@ -44,6 +50,10 @@ endif()
 # kdutil (BYOVD kernel utility, static)
 add_library(kdutil STATIC driver/kdutil.cpp)
 target_include_directories(kdutil PUBLIC driver)
+if (MSVC)
+    target_compile_options(kdutil PRIVATE /MT /EHsc)
+    set_property(TARGET kdutil PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded")
+endif()
 
 # injector.exe
 add_executable(zaka-injector injector/main.cpp injector/manualmap.cpp)
