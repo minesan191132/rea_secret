@@ -371,6 +371,15 @@ fn read_log(lines: usize) -> Vec<String> {
     }
 }
 
+/// Returns the directory where bundled resources (injector, dll) live.
+/// In dev: the project dist/ folder. In installed build: next to the exe.
+#[tauri::command]
+fn get_resource_dir(app: tauri::AppHandle) -> String {
+    app.path().resource_dir()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or_default()
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
@@ -393,6 +402,7 @@ pub fn run() {
             delete_script,
             check_roblox_version,
             confirm_roblox_version,
+            get_resource_dir,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

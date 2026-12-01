@@ -35,7 +35,16 @@ export default function InjectTab() {
     setVer(v);
   }
 
-  useEffect(() => { refresh(); }, []);
+  useEffect(() => {
+    refresh();
+    // auto-fill paths from resource dir (bundled install)
+    invoke<string>("get_resource_dir").then(dir => {
+      if (!dir) return;
+      const sep = dir.includes("/") ? "/" : "\\";
+      setInjectorPath(p => p === "zaka-injector.exe" ? dir + sep + "zaka-injector.exe" : p);
+      setDllPath(p => !p ? dir + sep + "executor.dll" : p);
+    }).catch(() => {});
+  }, []);
 
   const filtered = processes.filter(p =>
     p.name.toLowerCase().includes(filter.toLowerCase()) || p.pid.toString().includes(filter)
