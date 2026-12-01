@@ -27,24 +27,39 @@
 #include "env.h"
 #include "luau.h"
 #include "obf.h"
+#include "overlay.h"
 #include "rbx.h"
 #include "sigs.h"
 
-namespace {
-
+// --- shared state (visible to overlay.cpp via extern declarations) --------
 struct Job {
     std::string chunkname;
     std::string source;
 };
 
-std::mutex              g_queueMutex;
-std::deque<Job>         g_queue;
-std::mutex              g_attachMutex;
-std::atomic<lua_State*> g_state{nullptr};
-std::atomic<bool>       g_envInstalled{false};
-std::atomic<bool>       g_autoRan{false};
-std::atomic<bool>       g_draining{false};
-std::atomic<bool>       g_resolved{false};
+static std::mutex              g_queueMutex;
+static std::deque<Job>         g_queue;
+static std::mutex              g_attachMutex;
+static std::atomic<lua_State*> g_state{nullptr};
+static std::atomic<bool>       g_envInstalled{false};
+static std::atomic<bool>       g_autoRan{false};
+static std::atomic<bool>       g_draining{false};
+static std::atomic<bool>       g_resolved{false};
+
+// Bridge functions for overlay.cpp.
+void QueueFromOverlay(const std::string& src) {
+    std::lock_guard<std::mutex> lock(g_queueMutex);
+    g_queue.push_back({"=overlay", src});
+}
+
+bool IsGameAttached() { return g_state.load() != nullptr; }
+
+int PendingQueueSize() {
+    std::lock_guard<std::mutex> lock(g_queueMutex);
+    return static_cast<int>(g_queue.size());
+}
+
+namespace {
 
 bool g_hookLoad = false;
 bool g_hookStep = false;
@@ -61,12 +76,14 @@ LuauLoadFn g_origLoad = nullptr;
 StepFn     g_origStep = nullptr;
 
 void Log(const char* fmt, ...) {
+    char buf[2048];
     va_list ap;
     va_start(ap, fmt);
-    vprintf(fmt, ap);
+    vsnprintf(buf, sizeof(buf), fmt, ap);
     va_end(ap);
-    printf("\n");
+    printf("%s\n", buf);
     fflush(stdout);
+    overlay::PushLine(buf);
 }
 
 // ------------------------------------------------------------- filesystem ---
@@ -673,7 +690,7 @@ void Worker() {
     SetupOutput(g_channel);
 
     printf("%s", OB("\n"
-                     "  Zaka Executor 1.1\n"
+                     "  Zaka Executor 1.2\n"
                      "  ------------------------------------------\n").c_str());
     fflush(stdout);  // file mode is fully buffered: never sit on the banner
 
@@ -695,6 +712,16 @@ void Worker() {
         if (th) CloseHandle(th);
         printf("  will keep retrying every 3s until the game state is found\n");
     }
+
+    // MH must be up before the overlay hooks Present/ResizeBuffers.
+    // TryAttach may not have called InitMinHook if sigs were incomplete.
+    InitMinHook();
+    if (overlay::Init()) {
+        Log("  ImGui overlay ready (INSERT to toggle)");
+    } else {
+        Log("  [!] overlay init failed: D3D11 device not available, console only");
+    }
+
     PrintHelp();
     fflush(stdout);
 

@@ -16,14 +16,25 @@ add_library(minhook STATIC
     vendor/minhook/src/hde/hde64.c)
 target_include_directories(minhook PUBLIC vendor/minhook/include vendor/minhook/src)
 
+# Dear ImGui (static)
+add_library(imgui STATIC
+    vendor/imgui/imgui.cpp
+    vendor/imgui/imgui_draw.cpp
+    vendor/imgui/imgui_tables.cpp
+    vendor/imgui/imgui_widgets.cpp
+    vendor/imgui/backends/imgui_impl_dx11.cpp
+    vendor/imgui/backends/imgui_impl_win32.cpp)
+target_include_directories(imgui PUBLIC vendor/imgui vendor/imgui/backends)
+
 # executor.dll
 add_library(executor SHARED
     executor/dllmain.cpp
     executor/env.cpp
     executor/rbx.cpp
     executor/sigs.cpp
-    executor/drhook.cpp)
-target_link_libraries(executor PRIVATE minhook psapi)
+    executor/drhook.cpp
+    executor/overlay.cpp)
+target_link_libraries(executor PRIVATE minhook imgui psapi d3d11 dxgi d3dcompiler dwmapi gdi32)
 target_include_directories(executor PRIVATE executor)
 if (MSVC)
     target_compile_options(executor PRIVATE /MT /EHsc /W3)

@@ -1,6 +1,6 @@
 # ROADMAP — việc còn lại cần thực hiện
 
-Cập nhật: 2026-11-30. Trạng thái tính theo commit `0c9ec4f` (source đã đẩy lên
+Cập nhật: 2026-12-01. Trạng thái tính theo commit `0c9ec4f` (source đã đẩy lên
 `rea_secret`). Đây là checklist kỹ thuật, không phải danh sách mong muốn.
 
 ## P0 — chặn ngay trước khi dùng trên client thật
@@ -151,7 +151,27 @@ Cập nhật: 2026-11-30. Trạng thái tính theo commit `0c9ec4f` (source đã
     và `Script` environment, chưa có trong repo); `setrawmetatable` trên Roblox
     Instance bị chặn bởi `__metatable` ở C level — cần struct-level write với
     offset cụ thể của build.
-- [ ] **UI ImGui** thay console (thêm font, renderer, input channel riêng).
+- [x] **UI ImGui** thay console — xong.
+  - `vendor/imgui/`: Dear ImGui vendored (core + dx11/win32 backends, 14 file).
+  - `executor/overlay.{h,cpp}`: tạo dummy D3D11 device để lấy vtable
+    IDXGISwapChain, hook `Present` (slot 8) và `ResizeBuffers` (slot 13) qua
+    MinHook (không dùng DR — dành DR cho Luau hook vì nhạy hơn với phát hiện).
+    Lần `Present` đầu tiên sau hook: init ImGui từ device/swapchain thật của
+    game, subclass WndProc cho input.
+  - Ba tab: **Editor** (multiline input + Execute [F5] + Clear), **Console**
+    (ring buffer 512 dòng, auto-scroll, nhận output từ `Log()` trong dllmain),
+    **Status** (attached/waiting, API count, extensions, output mode, queue).
+  - Toggle bằng INSERT; khi hiện, mouse/keyboard bị consumed — game không nhận.
+  - Theme tối tuỳ chỉnh cho game overlay (alpha 0.95, bo góc, palette tím-đen).
+  - Window title obfuscated qua `OB()` — test_strings vẫn pass.
+  - `dllmain.cpp`: bridge functions (`QueueFromOverlay`, `IsGameAttached`,
+    `PendingQueueSize`) ở file scope; `Log()` đẩy mỗi dòng vào overlay console;
+    `Worker()` gọi `InitMinHook()` rồi `overlay::Init()` sau khi attach.
+  - Build: `build.bat` thêm 4 step compile ImGui + link `-ld3d11 -ldxgi
+    -ld3dcompiler -ldwmapi -lgdi32`; `CMakeLists.txt` thêm target `imgui` static
+    lib + link libs tương ứng.
+  - Xong khi: build pass, overlay lên được trên process có D3D11 swapchain,
+    INSERT toggle, Editor queue script, Console hiện log.
 - [ ] **Lớp kernel cho Hyperion/Byfrion**: driver đã ký hoặc BYOVD, IOCTL
       contract, vô hiệu callback theo từng build; hiện repo chỉ có phần user-mode.
 - [x] **Sửa lệch số dòng** ở fallback mode do bọc source thêm 1 dòng
@@ -183,4 +203,5 @@ Cập nhật: 2026-11-30. Trạng thái tính theo commit `0c9ec4f` (source đã
 map (con đường duy nhất — P1-4 gỡ 3 cách `LoadLibraryW` + PEB unlink), scrub
 pathRemote trước khi free, hook bằng thanh ghi gỡ lỗi (byte không đổi),
 hiệu đúng số dòng báo lỗi ở fallback mode, CI chạy đủ test, build MinGW
-sạch.
+sạch, **ImGui overlay** (D3D11 Present hook, editor/console/status tabs, INSERT
+toggle).

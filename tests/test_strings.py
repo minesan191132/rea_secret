@@ -49,7 +49,7 @@ FORBIDDEN = (
 
 # Plaintext the running DLL has to rebuild at run time (banner + help text;
 # neither can be produced by the host itself).
-RUNTIME_MARKERS = ("Zaka Executor 1.1", "exec <file.lua>")
+RUNTIME_MARKERS = ("Zaka Executor 1.2", "exec <file.lua>")
 
 
 def sh(args, **kw):
